@@ -1,0 +1,18 @@
+{
+  "domain": "power_cost_tracker",
+  "name": "Power Cost Tracker",
+  "codeowners": [
+    "@AlleHj"
+  ],
+  "config_flow": true,
+  "dependencies": [
+  ],
+  "documentation": "https://github.com/AlleHj/power_cost_tracker",
+  "iot_class": "local_push",
+  "issue_tracker": "https://github.com/AlleHj/power_cost_tracker/issues",
+  "loggers": [
+    "custom_components.power_cost_tracker"
+  ],
+  "requirements": [],
+  "version": "0.0.0"
+}
