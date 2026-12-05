@@ -7,23 +7,32 @@ Detta repo innehåller en Home Assistant Custom Component placerad under `custom
 
 ## Rollisolering, modellval och filbehörigheter
 Arbetet utförs av tre specialiserade roller styrda av orkestreraren (`.agents/skills/build-team/SKILL.md`):
-- **Arkitekt (`.agents/agents/architect/agent.md`):** Äger `docs/SPEC.md` och skapar uppgifter i `docs/TASKS.md` (inklusive ett sista delmål för svensk `README.md`, kontroll av `LICENSE` samt granskning av `.github/workflows/`). Får ALDRIG skapa eller redigera filer i `custom_components/`, `tests/`, `.github/`, `README.md` eller `LICENSE`. Rekommenderad modellnivå: tung resonemangsmodell (t.ex. Gemini 4 Neon / Hydrogen High) vid krav- och arkitekturarbete.
-- **Utvecklare (`.agents/agents/developer/agent.md`):** Äger `custom_components/<domain>/`, `hacs.json`, `.github/workflows/`, `README.md` samt `LICENSE`. Får ALDRIG redigera `docs/SPEC.md` eller `tests/`. Rekommenderad modellnivå: stark kodmodell (t.ex. Gemini 4 Neon / Claude Sonnet 5.5) vid ny kod, snabb/balanserad modell (t.ex. Gemini 4 Carbon) vid mindre fixar och dokumentation.
-- **Testare (`.agents/agents/tester/agent.md`):** Äger `tests/` och `docs/QA_REPORT.md`. Får ALDRIG redigera filer i `custom_components/`, `hacs.json`, `.github/workflows/`, `README.md`, `LICENSE` eller `docs/SPEC.md`. Rekommenderad modellnivå: snabb/balanserad modell (t.ex. Gemini 4 Carbon) för tester, `hassfest`/`pytest`/`ruff`/`mypy` samt granskning av kodkommentarer, CI-workflows, `README.md` och `LICENSE`; växla upp till tung modell vid svårfångade buggar.
+- **Arkitekt (`.agents/agents/architect/agent.md`):** Äger `docs/SPEC.md` och skapar uppgifter i `docs/TASKS.md` (inklusive ett sista delmål för svensk `README.md`, kontroll av `LICENSE` samt kvalitetssäkring av `.github/workflows/`). Får ALDRIG skapa eller redigera filer i `custom_components/`, `tests/`, `.github/`, `README.md` eller `LICENSE`. Rekommenderad modellnivå: tung resonemangsmodell vid krav- och arkitekturarbete.
+- **Utvecklare (`.agents/agents/developer/agent.md`):** Äger `custom_components/<domain>/`, `hacs.json`, `.github/workflows/`, `README.md` samt `LICENSE`. Får ALDRIG redigera `docs/SPEC.md` eller `tests/`. Rekommenderad modellnivå: stark kodmodell vid ny kod, snabb/balanserad modell vid mindre fixar och dokumentation.
+- **Testare (`.agents/agents/tester/agent.md`):** Äger `tests/` och `docs/QA_REPORT.md`. Får ALDRIG redigera filer i `custom_components/`, `hacs.json`, `.github/workflows/`, `README.md`, `LICENSE` eller `docs/SPEC.md`. Rekommenderad modellnivå: snabb/balanserad modell för tester, `hassfest`/`pytest`/`ruff`/`mypy` samt verifiering av CI-workflows, kodkommentarer, `README.md` och `LICENSE`; växla upp till tung modell vid svårfångade buggar.
 
 ## Tekniska krav för Home Assistant (2026-standard)
 1. **Asynkron arkitektur:** All kod ska vara 100 % asynkron och fri från blockerande I/O i händelseloopen (`hass.async_add_executor_job` om synkrona bibliotek är oundvikliga). Använd `@callback` för synkrona tillstånds- och händelselyssnare.
 2. **Runtime Data & Typning:** Använd strikt Python-typning och `entry.runtime_data` med en typad `type <Integration>ConfigEntry = ConfigEntry[...]` istället för otypade uppslagsverk i `hass.data[DOMAIN]`.
 3. **Koordinering & Defensiv tillståndshantering:** Använd `DataUpdateCoordinator` vid pollning/API-anrop eller händelsestyrda lyssnare vid lokala beräkningar. Hantera alltid `STATE_UNAVAILABLE`, `STATE_UNKNOWN`, nätverksfel och icke-numeriska värden defensivt.
 4. **Tillståndsåterställning & Livscykel:** Tillstånd som ska överleva omstart hanteras via `RestoreEntity` / `RestoreSensor`. Alla lyssnare och timers ska registreras med `entry.async_on_unload(...)` så att omladdning och borttagning städar upp utan minnesläckor.
-5. **Entitets-, Tjänste-, HACS- och CI-standard (Hassfest-säkrad):**
+5. **Entitets-, Tjänste- och HACS-standard (Hassfest-säkrad):**
    - Använd `_attr_has_entity_name = True`, korrekta `DeviceClass`, `StateClass`, `unique_id`, `DeviceInfo` samt fullständiga och synkroniserade språkfiler i `strings.json`, `translations/en.json` och `translations/sv.json`.
-   - Följ Hassfests strikta regler för `manifest.json`, `services.yaml` och språkfiler (exempelvis inga förbjudna filter eller ogiltiga nycklar i `services.yaml`).
-   - Om `.github/workflows/` finns i repot ska GitHub Actions hållas fria från utfasade Node.js 20-versioner (använd moderna versioner som stödjer Node.js 24+, t.ex. `@v6` för `actions/checkout` och `actions/setup-python`, eller gällande aktuell majorversion) samt vara konsekventa med projektets domännamn.
-6. **Versionsstämpel & Svenska kodkommentarer:**
+   - I `services.yaml` får `target:` ENDAST innehålla `entity:`-filter (aldrig `device:`-filter direkt på `target:`).
+   - Lägg ALDRIG till `"categories"` i `manifest.json` (Hassfest förbjuder nyckeln i custom components).
+6. **GitHub Actions & CI-hygien (`.github/workflows/`):**
+   Om `.github/workflows/` existerar i repot MÅSTE samtliga workflow-filer uppfylla följande så att GitHub Actions kör med 0 fel och 0 varningar:
+   - **Rätt domän:** Eventuella miljövariabler (t.ex. `COMPONENT:`) ska matcha projektets faktiska `<domain>`.
+   - **Node.js 24+-kompatibla actions:** Använd aldrig utfasade Node 20-actions (använd minst `actions/checkout@v6` och `actions/setup-python@v6`).
+   - **HACS Action utan falska varningar:** Om `hacs/action` används ska `ignore: brands, categories` anges (så att HACS inte varnar för saknade brands eller `categories` som Hassfest förbjuder).
+   - **Ingen maskering av testfel:** Använd ALDRIG `continue-on-error: true` på teststeg och skriv ALDRIG `exit 0` direkt efter `pytest` i skriptblock om det kan dölja en felaktig exitkod.
+   - **Kompatibilitet vid HA Dev/Nightly (`core.git@dev`):** Blanda ALDRIG `pytest-homeassistant-custom-component` (som är hårt låst till stabil HA-release och kraschar vid plugin-laddning mot `homeassistant@dev`) rakt av med `pip install git+https://github.com/home-assistant/core.git@dev`. Om ett jobb testar mot `core.git@dev` ska det antingen:
+     a) klona `home-assistant/core.git` (`--depth 1 -b dev`), installera dess testberoenden och köra testerna med HA Cores egna `tests/conftest.py`-fixturer (utan `pytest-homeassistant-custom-component`), ELLER
+     b) köra `pytest-homeassistant-custom-component` mot den stabila HA-version paketet självt installerar (för stabila tester), och vid `dev`-testning inaktivera/ersätta trasiga importer från `pytest-homeassistant-custom-component` så att `pytest` verifierat startar och kör alla tester mot aktuell HA `dev`.
+7. **Versionsstämpel & Svenska kodkommentarer:**
    - Varje Python-fil ska högst upp inledas med `# Version: YYYY-MM-DD - Kort beskrivning av ändring`.
-   - **Svenska docstrings och kommentarer:** Samtliga moduler, klasser, metoder och funktioner i Python-koden SKA ha tydliga docstrings (`"""..."""`) på **svenska** som förklarar vad funktionen gör, viktiga inparametrar och returvärden. Vid komplex logik (t.ex. matematiska beräkningar, tidsintegrering, enhetskonvertering, tillståndsövergångar och kantfallshantering) SKA förklarande inline-kommentarer (`# ...`) på **svenska** skrivas som förklarar hur och varför koden gör som den gör.
-7. **Slutdokumentation (`README.md`) & Licens (`LICENSE`):** När koden är färdigutvecklad ska `README.md` i projektroten vara skriven på svenska (vad komponenten är, hur den fungerar och vilka funktioner som finns) och `LICENSE` ska finnas i projektroten med komplett `MIT License`-standardtext, aktuellt årtal (t.ex. `2026`) och rättighetsinnehavare (`AlleHj`, eller det GitHub-namn som framgår av repot/manifestet).
+   - Samtliga moduler, klasser, metoder och funktioner i Python-koden SKA ha tydliga docstrings (`"""..."""`) på **svenska**. Vid komplex logik SKA förklarande inline-kommentarer (`# ...`) på **svenska** skrivas.
+8. **Slutdokumentation (`README.md`) & Licens (`LICENSE`):** `README.md` i projektroten ska vara skriven på svenska (vad komponenten är, hur den fungerar och vilka funktioner som finns) och `LICENSE` ska finnas med komplett `MIT License`-text, aktuellt årtal (t.ex. `2026`) och rättighetsinnehavare (`AlleHj`, eller det GitHub-namn som framgår av repot/manifestet).
 
 ## Obligatoriska verifieringskommandon i Dev Container (ska spegla GitHub Actions CI)
 Kör alltid samtliga kommandon från projektets rotmapp innan ett delmål godkänns:
@@ -35,3 +44,4 @@ Kör alltid samtliga kommandon från projektets rotmapp innan ett delmål godkä
 - Formateringskontroll: `ruff format --check custom_components/ tests/`
 - Statisk typkontroll: `mypy custom_components/`
 - Enhetstester och täckning: `pytest tests/ -v --cov=custom_components --cov-report=term-missing`
+- Lokal verifiering av `.github/workflows/` (om mappen finns): Validera YAML-syntax samt provkör eventuella specialskript/kompatibilitetspatchar i workflowen mot Dev Containerns HA `dev`-miljö så att inga `ImportError` eller dolda krascher kan uppstå på GitHub.
