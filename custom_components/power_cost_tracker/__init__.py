@@ -1,5 +1,5 @@
 # Version: 2026-12-05 - Initieringsmodul och livscykel för Power Cost Tracker
-"""The Power Cost Tracker integration."""
+"""Initieringsmodul för integrationen Power Cost Tracker."""
 
 from __future__ import annotations
 
@@ -16,21 +16,45 @@ from .coordinator import PowerCostTrackerCoordinator
 
 type PowerCostTrackerConfigEntry = ConfigEntry[PowerCostTrackerCoordinator]
 
+# Integrationen konfigureras uteslutande via UI-flödet (ConfigEntry), utan YAML.
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 
 async def _async_update_listener(
     hass: HomeAssistant, entry: PowerCostTrackerConfigEntry
 ) -> None:
-    """Reload the config entry when options are updated."""
+    """Laddar om konfigurationsposten när inställningarna i OptionsFlow har ändrats.
+
+    Parametrar:
+        hass: Home Assistant-instansen.
+        entry: Den uppdaterade konfigurationsposten.
+    """
     await hass.config_entries.async_reload(entry.entry_id)
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
-    """Set up the Power Cost Tracker component and register domain services."""
+    """Initierar komponenten och registrerar domäntjänsten för nollställning.
+
+    Parametrar:
+        hass: Home Assistant-instansen.
+        config: Home Assistants konfigurationsobjekt.
+
+    Returvärde:
+        True när domäninitieringen lyckades.
+    """
 
     async def _async_handle_reset(call: ServiceCall) -> None:
-        """Handle the power_cost_tracker.reset service call."""
+        """Hanterar anrop till tjänsten power_cost_tracker.reset.
+
+        Löser ut alla unika konfigurationsposter från angivna entitets-,
+        enhets- och områdesmål samt nollställer endast laddade instanser
+        som tillhör denna domän.
+
+        Parametrar:
+            call: Tjänsteanropet med målparametrar från Home Assistant.
+        """
+        # async_extract_config_entry_ids deduplicerar automatiskt träffar över
+        # entiteter, enheter och områden så varje instans nollställs en gång.
         entry_ids = await service.async_extract_config_entry_ids(call)
         for entry_id in entry_ids:
             entry = hass.config_entries.async_get_entry(entry_id)
@@ -51,11 +75,21 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 async def async_setup_entry(
     hass: HomeAssistant, entry: PowerCostTrackerConfigEntry
 ) -> bool:
-    """Set up Power Cost Tracker from a config entry."""
+    """Startar Power Cost Tracker för en konfigurationspost.
+
+    Parametrar:
+        hass: Home Assistant-instansen.
+        entry: Konfigurationsposten som ska laddas.
+
+    Returvärde:
+        True när plattformar och koordinator har startats.
+    """
     coordinator = PowerCostTrackerCoordinator(hass, entry)
     entry.runtime_data = coordinator
     coordinator.async_start()
 
+    # Registrera städning av lyssnare/timers och omladdningslyssnare på entryn
+    # så att borttagning och omladdning sker utan minnesläckor.
     entry.async_on_unload(coordinator.async_unload)
     entry.async_on_unload(entry.add_update_listener(_async_update_listener))
 
@@ -67,5 +101,13 @@ async def async_setup_entry(
 async def async_unload_entry(
     hass: HomeAssistant, entry: PowerCostTrackerConfigEntry
 ) -> bool:
-    """Unload a config entry."""
+    """Laddar ur plattformar och städar upp en konfigurationspost.
+
+    Parametrar:
+        hass: Home Assistant-instansen.
+        entry: Konfigurationsposten som ska laddas ur.
+
+    Returvärde:
+        True om alla plattformar laddades ur utan fel.
+    """
     return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)

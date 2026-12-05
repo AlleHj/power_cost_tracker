@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import ast
 import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -83,7 +84,7 @@ async def test_services_yaml_and_descriptions_valid(
     hass: HomeAssistant,
     enable_custom_integrations_for_test: None,
 ) -> None:
-    """Verify services.yaml structure and Home Assistant service descriptions."""
+    """Verifierar att services.yaml följer Hassfest och exponerar tjänstebeskrivningar (AC-11)."""
     raw_services = yaml.safe_load(SERVICES_YAML_PATH.read_text(encoding="utf-8"))
     assert raw_services == {
         SERVICE_RESET: {
@@ -91,9 +92,6 @@ async def test_services_yaml_and_descriptions_valid(
                 "entity": {
                     "integration": DOMAIN,
                     "domain": ["sensor", "button"],
-                },
-                "device": {
-                    "integration": DOMAIN,
                 },
             }
         }
@@ -109,7 +107,6 @@ async def test_services_yaml_and_descriptions_valid(
     assert "target" in reset_desc
     assert reset_desc["target"]["entity"][0]["integration"] == DOMAIN
     assert reset_desc["target"]["entity"][0]["domain"] == ["sensor", "button"]
-    assert reset_desc["target"]["device"][0]["integration"] == DOMAIN
 
     sv_trans = await translation.async_get_translations(
         hass, "sv", "services", [DOMAIN]
@@ -124,7 +121,7 @@ async def test_services_yaml_and_descriptions_valid(
 
 
 async def test_all_component_python_files_present_with_version_header() -> None:
-    """Verify all 6 expected Python modules exist and start with a # Version: header."""
+    """Verifierar att alla 6 Python-moduler finns, har # Version-huvud och docstrings (AC-14)."""
     py_files = sorted(COMPONENT_DIR.glob("*.py"))
     assert [path.name for path in py_files] == [
         "__init__.py",
@@ -136,10 +133,26 @@ async def test_all_component_python_files_present_with_version_header() -> None:
     ]
     version_pattern = re.compile(r"^# Version: \d{4}-\d{2}-\d{2} - .+")
     for path in py_files:
-        first_line = path.read_text(encoding="utf-8").splitlines()[0]
+        source = path.read_text(encoding="utf-8")
+        first_line = source.splitlines()[0]
         assert version_pattern.match(first_line), (
-            f"{path.name} is missing a valid '# Version: YYYY-MM-DD - ...' header"
+            f"Missing # Version header in {path.name}"
         )
+        tree = ast.parse(source)
+        assert ast.get_docstring(tree), f"Saknar moduldocstring i {path.name}"
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+                assert ast.get_docstring(node), (
+                    f"Saknar docstring på {node.name} i {path.name}:{node.lineno}"
+                )
+
+    workflows_dir = Path(__file__).resolve().parent.parent / ".github" / "workflows"
+    for wf_path in sorted(workflows_dir.glob("*.y*ml")):
+        wf_text = wf_path.read_text(encoding="utf-8")
+        assert "actions/checkout@v4" not in wf_text, wf_path.name
+        assert "actions/setup-python@v5" not in wf_text, wf_path.name
+        assert "actions/upload-artifact@v4" not in wf_text, wf_path.name
+        assert "softprops/action-gh-release@v1" not in wf_text, wf_path.name
 
 
 async def test_reset_service_by_entity_id_deduplicates_and_finalizes_interval(

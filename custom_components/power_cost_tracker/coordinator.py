@@ -1,5 +1,5 @@
 # Version: 2026-12-05 - Beräkningsmotor för Power Cost Tracker
-"""Calculation coordinator for Power Cost Tracker."""
+"""Beräkningsmotor med tidsintegrering och kantfallshantering för Power Cost Tracker."""
 
 from __future__ import annotations
 
@@ -37,7 +37,17 @@ _LOGGER = logging.getLogger(__name__)
 
 
 def resolve_source_entities(entry: ConfigEntry) -> tuple[str, str, str | None]:
-    """Resolve configured source entity IDs from options with fallback to data."""
+    """Löser ut konfigurerade källentiteter från options med fallback till data.
+
+    Tar hänsyn till om användaren aktivt rensat den valfria påslagsentiteten
+    i OptionsFlow så att ett gammalt värde i entry.data inte återaktiveras.
+
+    Parametrar:
+        entry: Konfigurationsposten för integrationen.
+
+    Returvärde:
+        En tupel med (power_entity, price_entity, surcharge_entity).
+    """
     options = entry.options
     data = entry.data
 
@@ -47,7 +57,7 @@ def resolve_source_entities(entry: ConfigEntry) -> tuple[str, str, str | None]:
     if CONF_SURCHARGE_ENTITY in options:
         raw_surcharge = options[CONF_SURCHARGE_ENTITY]
     elif CONF_POWER_ENTITY in options or CONF_PRICE_ENTITY in options:
-        # Options were saved without surcharge_entity (explicitly cleared).
+        # Options sparades utan påslagsentitet, vilket betyder att användaren rensat den.
         raw_surcharge = None
     else:
         raw_surcharge = data.get(CONF_SURCHARGE_ENTITY)
@@ -61,7 +71,16 @@ def resolve_source_entities(entry: ConfigEntry) -> tuple[str, str, str | None]:
 
 
 def _parse_finite_float(raw_value: str | None) -> float | None:
-    """Parse a state string into a finite float, or return None if invalid."""
+    """Tolkar en tillståndssträng till ett finit flyttal, eller None vid ogiltigt värde.
+
+    Avvisar unavailable, unknown, tomma strängar, icke-numerisk text samt NaN/inf.
+
+    Parametrar:
+        raw_value: Rå tillståndssträng från Home Assistant.
+
+    Returvärde:
+        Finit flyttal (normaliserat så -0.0 blir 0.0), eller None om värdet är ogiltigt.
+    """
     if raw_value is None:
         return None
     stripped = raw_value.strip()
@@ -73,11 +92,20 @@ def _parse_finite_float(raw_value: str | None) -> float | None:
         return None
     if not math.isfinite(value):
         return None
+    # Undvik negativ nolla (-0.0) i tillstånd och jämförelser.
     return 0.0 if value == 0.0 else value
 
 
 def _normalize_power_to_kw(state: State | None, entity_id: str) -> float | None:
-    """Read and normalize a power state to kW."""
+    """Läser av och normaliserar en effektsensors tillstånd till kW.
+
+    Parametrar:
+        state: Senaste State-objekt för effektsensorn.
+        entity_id: Entitets-ID för loggning vid okänd enhet.
+
+    Returvärde:
+        Effekt i kW, eller None om tillståndet är otillgängligt eller har okänd enhet.
+    """
     if state is None:
         return None
     value = _parse_finite_float(state.state)
@@ -85,6 +113,7 @@ def _normalize_power_to_kw(state: State | None, entity_id: str) -> float | None:
         return None
 
     unit = state.attributes.get(ATTR_UNIT_OF_MEASUREMENT)
+    # Saknad enhet (t.ex. från en enkel input_number) tolkas som Watt enligt specifikationen.
     if unit is None or (isinstance(unit, str) and not unit.strip()):
         normalized = value / 1000.0
         return 0.0 if normalized == 0.0 else normalized
@@ -98,7 +127,7 @@ def _normalize_power_to_kw(state: State | None, entity_id: str) -> float | None:
             return value
 
     _LOGGER.warning(
-        "Unsupported power unit '%s' for entity %s; pausing integration",
+        "Effektenheten '%s' stöds inte för %s; pausar integreringen",
         unit,
         entity_id,
     )
@@ -106,7 +135,14 @@ def _normalize_power_to_kw(state: State | None, entity_id: str) -> float | None:
 
 
 def _normalize_price_to_sek_per_kwh(state: State | None) -> float | None:
-    """Read and normalize a price or surcharge state to SEK/kWh."""
+    """Läser av och normaliserar en pris- eller påslagsentitet till SEK/kWh.
+
+    Parametrar:
+        state: Senaste State-objekt för elpris- eller påslagsentiteten.
+
+    Returvärde:
+        Pris i SEK/kWh (öre/c konverteras via division med 100), eller None om ogiltigt.
+    """
     if state is None:
         return None
     value = _parse_finite_float(state.state)
@@ -116,6 +152,7 @@ def _normalize_price_to_sek_per_kwh(state: State | None) -> float | None:
     unit = state.attributes.get(ATTR_UNIT_OF_MEASUREMENT)
     if isinstance(unit, str):
         unit_lower = unit.strip().lower()
+        # Konvertera öre, ore eller cent per kWh till kronor/SEK per kWh.
         if "öre" in unit_lower or "ore" in unit_lower or "c/" in unit_lower:
             normalized = value / 100.0
             return 0.0 if normalized == 0.0 else normalized
@@ -124,10 +161,15 @@ def _normalize_price_to_sek_per_kwh(state: State | None) -> float | None:
 
 
 class PowerCostTrackerCoordinator:
-    """Coordinator calculating accumulated energy (kWh) and cost (SEK)."""
+    """Koordinator som integrerar och ackumulerar energi (kWh) och elkostnad (SEK)."""
 
     def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
-        """Initialize the calculation coordinator for a config entry."""
+        """Initierar beräkningsmotorn för en konfigurationspost.
+
+        Parametrar:
+            hass: Home Assistant-instansen.
+            entry: Konfigurationsposten med valda källentiteter.
+        """
         self.hass = hass
         self.entry = entry
         (
@@ -149,17 +191,17 @@ class PowerCostTrackerCoordinator:
 
     @property
     def power_kw(self) -> float | None:
-        """Return current normalized power in kW, or None when paused."""
+        """Returnerar aktuell normaliserad effekt i kW, eller None vid paus."""
         return self.last_valid_power_kw
 
     @property
     def total_price_sek_per_kwh(self) -> float | None:
-        """Return current total price in SEK/kWh, or None when paused."""
+        """Returnerar aktuellt sammanlagt timpris i SEK/kWh, eller None vid paus."""
         return self.last_valid_total_price
 
     @property
     def cost_rate_sek_per_hour(self) -> float | None:
-        """Return current cost rate in SEK/h, or None when paused."""
+        """Returnerar aktuell kostnadstakt i SEK/h, eller None vid paus."""
         if self.last_valid_power_kw is None or self.last_valid_total_price is None:
             return None
         rate = self.last_valid_power_kw * self.last_valid_total_price
@@ -169,11 +211,19 @@ class PowerCostTrackerCoordinator:
     def async_add_listener(
         self, update_callback: Callable[[], None]
     ) -> Callable[[], None]:
-        """Register a listener callback to be notified when state changes."""
+        """Registrerar en entitetslyssnare som anropas när tillståndet uppdateras.
+
+        Parametrar:
+            update_callback: Synkron callback-funktion som uppdaterar entiteten.
+
+        Returvärde:
+            Avregistreringsfunktion som tar bort lyssnaren.
+        """
         self._listeners.append(update_callback)
 
         @callback
         def _remove_listener() -> None:
+            """Tar bort den registrerade entitetslyssnaren vid avslut."""
             if update_callback in self._listeners:
                 self._listeners.remove(update_callback)
 
@@ -181,7 +231,7 @@ class PowerCostTrackerCoordinator:
 
     @callback
     def _notify_listeners(self) -> None:
-        """Notify all registered entity listeners."""
+        """Notifierar alla registrerade entitetslyssnare om att skriva nytt tillstånd."""
         for listener in list(self._listeners):
             listener()
 
@@ -189,7 +239,12 @@ class PowerCostTrackerCoordinator:
     def restore_cost(
         self, total_cost_sek: float, last_reset: datetime | None = None
     ) -> None:
-        """Restore accumulated cost and optionally last_reset from RestoreSensor."""
+        """Återställer ackumulerad kostnad och valfri last_reset från RestoreSensor.
+
+        Parametrar:
+            total_cost_sek: Återställd totalkostnad i SEK.
+            last_reset: Återställd UTC-tidsstämpel för senaste nollställning.
+        """
         if math.isfinite(total_cost_sek):
             self.total_cost_sek = total_cost_sek
         if last_reset is not None:
@@ -199,7 +254,12 @@ class PowerCostTrackerCoordinator:
     def restore_energy(
         self, total_energy_kwh: float, last_reset: datetime | None = None
     ) -> None:
-        """Restore accumulated energy and optionally last_reset from RestoreSensor."""
+        """Återställer ackumulerad energi och valfri last_reset från RestoreSensor.
+
+        Parametrar:
+            total_energy_kwh: Återställd total energi i kWh.
+            last_reset: Återställd UTC-tidsstämpel för senaste nollställning.
+        """
         if math.isfinite(total_energy_kwh):
             self.total_energy_kwh = total_energy_kwh
         if last_reset is not None:
@@ -207,10 +267,11 @@ class PowerCostTrackerCoordinator:
 
     @callback
     def async_start(self) -> None:
-        """Perform initial synchronous read and register state and timer listeners."""
+        """Läser in aktuella källsensorer och startar tillstånds- och timerlyssnare."""
         if self._started:
             return
 
+        # Läs in aktuella källvärden direkt utan att räkna tid före uppstart.
         self.async_refresh_sources()
 
         tracked_entities = [self.power_entity, self.price_entity]
@@ -235,7 +296,7 @@ class PowerCostTrackerCoordinator:
 
     @callback
     def async_unload(self) -> None:
-        """Unsubscribe all source listeners and heartbeat timers."""
+        """Avregistrerar samtliga källsensorlyssnare och 60-sekunderstimern."""
         while self._unsub_callbacks:
             unsub = self._unsub_callbacks.pop()
             unsub()
@@ -243,7 +304,11 @@ class PowerCostTrackerCoordinator:
 
     @callback
     def async_refresh_sources(self, now: datetime | None = None) -> None:
-        """Read current source states without integrating prior downtime."""
+        """Läser källentiteter synkront och sätter starttidsstämpel utan retroaktiv integrering.
+
+        Parametrar:
+            now: Valfri referenstidpunkt (används främst i tester), annars UTC nu.
+        """
         current_time = dt_util.as_utc(now) if now is not None else dt_util.utcnow()
         power_kw, total_price = self._read_sources()
         self.last_valid_power_kw = power_kw
@@ -253,7 +318,14 @@ class PowerCostTrackerCoordinator:
 
     @callback
     def _read_sources(self) -> tuple[float | None, float | None]:
-        """Read and normalize all configured source entities."""
+        """Läser och normaliserar effekt, elpris och eventuell påslagsentitet.
+
+        Om någon obligatorisk entitet eller konfigurerad påslagsentitet är
+        ogiltig returneras (None, None) så att beräkningen pausas säkert.
+
+        Returvärde:
+            En tupel med (power_kw, total_price_sek_per_kwh) eller (None, None).
+        """
         power_kw = _normalize_power_to_kw(
             self.hass.states.get(self.power_entity),
             self.power_entity,
@@ -278,7 +350,14 @@ class PowerCostTrackerCoordinator:
 
     @callback
     def _integrate_until(self, current_time: datetime) -> None:
-        """Integrate energy and cost from last_update to current_time using left Riemann sum."""
+        """Integrerar energi och kostnad fram till current_time med vänster Riemann-summa.
+
+        Använder de senast kända giltiga värdena som gällde under intervallet
+        [last_update, current_time] och ackumulerar med full flyttalsprecision.
+
+        Parametrar:
+            current_time: Sluttidpunkt (UTC) för det passerade tidsintervallet.
+        """
         if (
             self.last_valid_power_kw is not None
             and self.last_valid_total_price is not None
@@ -286,6 +365,7 @@ class PowerCostTrackerCoordinator:
         ):
             dt_seconds = (current_time - self.last_update).total_seconds()
             if dt_seconds > 0:
+                # Omvandla sekunder till timmar (dt / 3600) för att få kWh och därefter SEK.
                 delta_energy = self.last_valid_power_kw * (dt_seconds / 3600.0)
                 delta_cost = delta_energy * self.last_valid_total_price
                 self.total_energy_kwh += delta_energy
@@ -295,9 +375,15 @@ class PowerCostTrackerCoordinator:
     def _process_update(
         self, now: datetime | None = None, *, is_heartbeat: bool = False
     ) -> None:
-        """Integrate the elapsed interval, read new source values, and notify entities."""
+        """Slutför föregående intervall, läser nya källvärden och uppdaterar sensorer.
+
+        Parametrar:
+            now: Valfri UTC-tidpunkt för beräkningen.
+            is_heartbeat: True om uppdateringen triggades av 60-sekunderspulsen.
+        """
         current_time = dt_util.as_utc(now) if now is not None else dt_util.utcnow()
 
+        # Räkna alltid klart intervallet fram till nu innan nya/ogiltiga värden läses in.
         self._integrate_until(current_time)
 
         prev_power_kw = self.last_valid_power_kw
@@ -306,6 +392,8 @@ class PowerCostTrackerCoordinator:
         self.last_update = current_time
 
         if new_power_kw is None or new_total_price is None:
+            # Pausa integreringen vid avbrott, men notifiera en gång vid övergång till paus
+            # så att effekt- och kostnadstaktsattributen uppdateras till None.
             was_valid = prev_power_kw is not None or prev_total_price is not None
             self.last_valid_power_kw = None
             self.last_valid_total_price = None
@@ -316,7 +404,8 @@ class PowerCostTrackerCoordinator:
         self.last_valid_power_kw = new_power_kw
         self.last_valid_total_price = new_total_price
 
-        # Skip redundant state writes when power remains 0.0 W and values are unchanged.
+        # Databasoptimering: hoppa över onödiga skrivningar när effekten förblir 0.0 W
+        # och värdena är oförändrade, så att Home Assistants Recorder skonas.
         if (
             prev_power_kw is not None
             and prev_total_price is not None
@@ -330,17 +419,26 @@ class PowerCostTrackerCoordinator:
 
     @callback
     def _handle_source_state_change(self, event: Event[EventStateChangedData]) -> None:
-        """Handle a state change event on one of the tracked source entities."""
+        """Callback som körs när en spårad källentitet ändrar tillstånd.
+
+        Parametrar:
+            event: Tillståndsändringshändelsen från Home Assistant.
+        """
         self._process_update(now=dt_util.utcnow(), is_heartbeat=False)
 
     @callback
     def _handle_heartbeat(self, now: datetime) -> None:
-        """Handle the periodic 60-second heartbeat update."""
+        """Callback som körs var 60:e sekund för kontinuerlig integrering.
+
+        Parametrar:
+            now: Tidpunkten som skickas från async_track_time_interval.
+        """
         self._process_update(now=now, is_heartbeat=True)
 
     async def async_reset(self) -> None:
-        """Finalize current interval and reset accumulated energy and cost to zero."""
+        """Slutför pågående intervall och nollställer ackumulerad energi och kostnad."""
         now = dt_util.utcnow()
+        # Integrera eventuellt återstående delintervall fram till exakt nollställningsögonblick.
         self._integrate_until(now)
 
         new_power_kw, new_total_price = self._read_sources()

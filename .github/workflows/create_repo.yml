@@ -18,7 +18,7 @@ jobs:
     steps:
       # Steg 1: Checka ut nuvarande repo för att komma åt templates och repos.json
       - name: Checka ut nuvarande repo
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           token: ${{ secrets.PAT_TOKEN }} # Krävs för att kunna pusha tillbaka repos.json senare
 

@@ -1,5 +1,5 @@
 # Version: 2026-12-05 - ConfigFlow och OptionsFlow för Power Cost Tracker
-"""Config flow for Power Cost Tracker integration."""
+"""Konfigurationsflöde (ConfigFlow och OptionsFlow) för Power Cost Tracker."""
 
 from __future__ import annotations
 
@@ -36,7 +36,11 @@ from .const import (
 
 
 class _DomainValidatingEntitySelector(EntitySelector):
-    """Entity selector that defers domain and empty-optional checks to flow validation."""
+    """Entitetsväljare som överlåter domänkontroll till flödets egen validering.
+
+    Genom att släppa igenom giltiga entitets-ID:n och tomma valfria strängar
+    kan flödet returnera de exakta felnycklar som specifikationen kräver.
+    """
 
     def __init__(
         self,
@@ -44,23 +48,44 @@ class _DomainValidatingEntitySelector(EntitySelector):
         *,
         allow_empty: bool = False,
     ) -> None:
-        """Initialize the selector."""
+        """Initierar entitetsväljaren med valfritt stöd för tomt fält.
+
+        Parametrar:
+            config: Selektorkonfiguration för tillåtna domäner i gränssnittet.
+            allow_empty: Om True accepteras None eller tom sträng för valfria fält.
+        """
         super().__init__(config)
         self._allow_empty = allow_empty
 
     def __call__(self, data: Any) -> str | list[str]:
-        """Allow empty optional values and any valid entity ID for custom error keys."""
+        """Validerar selektorns indata och delegerar domänkontroll till flödet.
+
+        Parametrar:
+            data: Rådata från användarens formulärinmatning.
+
+        Returvärde:
+            Rensad sträng eller validerat entitets-ID.
+        """
+        # Tillåt rensat/tomt valfritt fält så att användaren kan ta bort påslagsentitet.
         if self._allow_empty and (
             data is None or (isinstance(data, str) and not data.strip())
         ):
             return ""
+        # Släpp igenom syntaktiskt giltiga entitets-ID:n för att ge specifik felnyckel vid fel domän.
         if isinstance(data, str) and valid_entity_id(data):
             return data
         return super().__call__(data)
 
 
 def _entity_selector(*, allow_empty: bool = False) -> EntitySelector:
-    """Create an entity selector restricted to sensor and input_number in the UI."""
+    """Skapar en entitetsväljare begränsad till sensor och input_number i UI.
+
+    Parametrar:
+        allow_empty: Om fältet får lämnas tomt eller rensas.
+
+    Returvärde:
+        Konfigurerad EntitySelector-instans.
+    """
     return _DomainValidatingEntitySelector(
         EntitySelectorConfig(domain=ALLOWED_ENTITY_DOMAINS),
         allow_empty=allow_empty,
@@ -68,7 +93,14 @@ def _entity_selector(*, allow_empty: bool = False) -> EntitySelector:
 
 
 def _build_entity_schema(*, include_name: bool) -> vol.Schema:
-    """Build the form schema for user setup or options."""
+    """Bygger formulärschemat för nyinstallation eller ändring av alternativ.
+
+    Parametrar:
+        include_name: True för ConfigFlow (inkluderar namn), False för OptionsFlow.
+
+    Returvärde:
+        Voluptuous-schema för formuläret.
+    """
     fields: dict[vol.Marker, Any] = {}
     if include_name:
         fields[vol.Required(CONF_NAME)] = TextSelector()
@@ -79,10 +111,19 @@ def _build_entity_schema(*, include_name: bool) -> vol.Schema:
 
 
 def _validate_entity_field(hass: HomeAssistant, entity_id: str) -> str | None:
-    """Validate an entity ID for allowed domain and presence in Home Assistant."""
+    """Validerar att ett entitets-ID har tillåten domän och finns i Home Assistant.
+
+    Parametrar:
+        hass: Home Assistant-instansen.
+        entity_id: Entitets-ID att kontrollera.
+
+    Returvärde:
+        Felnyckel vid ogiltig entitet, annars None.
+    """
     domain = entity_id.split(".", 1)[0] if "." in entity_id else ""
     if domain not in ALLOWED_ENTITY_DOMAINS:
         return ERROR_INVALID_ENTITY_DOMAIN
+    # Befintliga entiteter med tillståndet unavailable/unknown har ett State-objekt och accepteras.
     if hass.states.get(entity_id) is None:
         return ERROR_ENTITY_NOT_FOUND
     return None
@@ -92,7 +133,15 @@ def _validate_entities(
     hass: HomeAssistant,
     user_input: dict[str, Any],
 ) -> tuple[dict[str, str], dict[str, str]]:
-    """Validate entity fields and return (errors, cleaned_entity_values)."""
+    """Validerar källentiteterna och returnerar fel samt rensade värden.
+
+    Parametrar:
+        hass: Home Assistant-instansen.
+        user_input: Användarens inskickade formulärdata.
+
+    Returvärde:
+        En tupel (errors, cleaned) med eventuella fältfel och trimmade entitets-ID:n.
+    """
     errors: dict[str, str] = {}
     cleaned: dict[str, str] = {}
 
@@ -115,7 +164,14 @@ def _validate_entities(
 
 
 def _suggested_values_from_input(user_input: dict[str, Any]) -> dict[str, Any]:
-    """Return suggested values without empty optional strings."""
+    """Filtrerar bort tomma valfria fält inför förifyllning vid formulärfel.
+
+    Parametrar:
+        user_input: Användarens senaste formulärdata.
+
+    Returvärde:
+        Ordbok med icke-tomma föreslagna fältvärden.
+    """
     return {
         key: value
         for key, value in user_input.items()
@@ -124,7 +180,18 @@ def _suggested_values_from_input(user_input: dict[str, Any]) -> dict[str, Any]:
 
 
 def _current_options_with_fallback(config_entry: ConfigEntry) -> dict[str, Any]:
-    """Resolve current entity settings from options with fallback to initial data."""
+    """Hämtar aktuella entitetsval från options med säker fallback till data.
+
+    Om options redan har sparats utan surcharge_entity ska fältet inte falla
+    tillbaka till ett gammalt värde i entry.data, eftersom användaren aktivt
+    rensade påslagsentiteten.
+
+    Parametrar:
+        config_entry: Befintlig konfigurationspost.
+
+    Returvärde:
+        Ordbok med föreslagna värden för OptionsFlow-formuläret.
+    """
     options = config_entry.options
     data = config_entry.data
 
@@ -134,7 +201,7 @@ def _current_options_with_fallback(config_entry: ConfigEntry) -> dict[str, Any]:
     if CONF_SURCHARGE_ENTITY in options:
         surcharge_entity = options[CONF_SURCHARGE_ENTITY]
     elif CONF_POWER_ENTITY in options or CONF_PRICE_ENTITY in options:
-        # Options were previously saved without surcharge_entity (explicitly cleared).
+        # Options har tidigare sparats utan påslagsentitet (medvetet rensad).
         surcharge_entity = None
     else:
         surcharge_entity = data.get(CONF_SURCHARGE_ENTITY)
@@ -150,7 +217,7 @@ def _current_options_with_fallback(config_entry: ConfigEntry) -> dict[str, Any]:
 
 
 class PowerCostTrackerConfigFlow(ConfigFlow, domain=DOMAIN):
-    """Handle a config flow for Power Cost Tracker."""
+    """Hanterar nykonfiguration av Power Cost Tracker i Home Assistants UI."""
 
     VERSION = 1
 
@@ -159,13 +226,27 @@ class PowerCostTrackerConfigFlow(ConfigFlow, domain=DOMAIN):
     def async_get_options_flow(
         config_entry: ConfigEntry,
     ) -> PowerCostTrackerOptionsFlow:
-        """Return the options flow handler."""
+        """Skapar och returnerar hanteraren för OptionsFlow.
+
+        Parametrar:
+            config_entry: Konfigurationsposten som ska redigeras.
+
+        Returvärde:
+            Instans av PowerCostTrackerOptionsFlow.
+        """
         return PowerCostTrackerOptionsFlow()
 
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Handle the initial step."""
+        """Hanterar det inledande konfigurationssteget för användaren.
+
+        Parametrar:
+            user_input: Inskickade värden från formuläret, eller None vid första visning.
+
+        Returvärde:
+            Formulärresultat vid visning/fel eller skapad ConfigEntry vid giltig indata.
+        """
         errors: dict[str, str] = {}
         base_schema = _build_entity_schema(include_name=True)
 
@@ -198,12 +279,19 @@ class PowerCostTrackerConfigFlow(ConfigFlow, domain=DOMAIN):
 
 
 class PowerCostTrackerOptionsFlow(OptionsFlow):
-    """Handle options flow for Power Cost Tracker."""
+    """Hanterar byte av källentiteter i efterhand utan att nollställa räknare."""
 
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Manage the options."""
+        """Visar och validerar formuläret för ändring av källentiteter.
+
+        Parametrar:
+            user_input: Inskickade nya inställningar, eller None vid första visning.
+
+        Returvärde:
+            Formulärresultat eller sparade alternativ i entry.options.
+        """
         errors: dict[str, str] = {}
         base_schema = _build_entity_schema(include_name=False)
 

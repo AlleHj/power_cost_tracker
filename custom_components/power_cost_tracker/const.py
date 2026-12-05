@@ -1,5 +1,5 @@
 # Version: 2026-12-05 - Konstanter och standardvärden för Power Cost Tracker
-"""Constants for the Power Cost Tracker integration."""
+"""Konstanter och standardvärden för integrationen Power Cost Tracker."""
 
 from __future__ import annotations
 

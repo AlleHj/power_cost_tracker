@@ -5,5 +5,3 @@ reset:
       domain:
         - sensor
         - button
-    device:
-      integration: power_cost_tracker

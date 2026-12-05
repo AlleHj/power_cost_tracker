@@ -1,5 +1,5 @@
 # Version: 2026-12-05 - Knappplattform för Power Cost Tracker
-"""Button platform for Power Cost Tracker."""
+"""Knappplattform för manuell nollställning i Power Cost Tracker."""
 
 from __future__ import annotations
 
@@ -22,19 +22,29 @@ async def async_setup_entry(
     entry: PowerCostTrackerConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
-    """Set up Power Cost Tracker reset button from a config entry."""
+    """Skapar och registrerar nollställningsknappen för en konfigurationspost.
+
+    Parametrar:
+        hass: Home Assistant-instansen.
+        entry: Konfigurationsposten med koordinatorn i runtime_data.
+        async_add_entities: Callback för att lägga till entiteter i Home Assistant.
+    """
     async_add_entities([PowerCostTrackerResetButton(entry)])
 
 
 class PowerCostTrackerResetButton(ButtonEntity):
-    """Button entity to reset accumulated cost and energy for a device."""
+    """Tryckknapp som nollställer ackumulerad kostnad och energi för en enhet."""
 
     _attr_has_entity_name = True
     _attr_should_poll = False
     _attr_translation_key = "reset"
 
     def __init__(self, entry: PowerCostTrackerConfigEntry) -> None:
-        """Initialize the reset button."""
+        """Initierar nollställningsknappen och kopplar den till enhetens DeviceInfo.
+
+        Parametrar:
+            entry: Konfigurationsposten för den aktuella mätpunkten.
+        """
         self._coordinator: PowerCostTrackerCoordinator = entry.runtime_data
         self._attr_unique_id = f"{entry.entry_id}_reset"
         self._attr_device_info = DeviceInfo(
@@ -46,5 +56,5 @@ class PowerCostTrackerResetButton(ButtonEntity):
         )
 
     async def async_press(self) -> None:
-        """Reset accumulated energy and cost for this device."""
+        """Utför en sista delberäkning och nollställer båda sensorerna via koordinatorn."""
         await self._coordinator.async_reset()

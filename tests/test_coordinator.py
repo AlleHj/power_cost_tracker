@@ -367,7 +367,7 @@ async def test_unknown_power_unit_logs_warning_and_pauses(
     freezer: FrozenDateTimeFactory,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """Verify AC-7 unknown power unit (e.g. 'A') logs warning and pauses integration."""
+    """Verifierar AC-7: okänd effektenhet (t.ex. 'A') loggar varning och pausar integreringen."""
     freezer.move_to("2026-12-05T10:00:00+00:00")
     _set_sources(hass, power="1000", power_unit="W", price="2.0", surcharge=None)
     entry = _create_entry(with_surcharge=False)
@@ -378,7 +378,12 @@ async def test_unknown_power_unit_logs_warning_and_pauses(
         hass.states.async_set("sensor.test_power", "10", {"unit_of_measurement": "A"})
         await hass.async_block_till_done()
 
-    assert "Unsupported power unit 'A'" in caplog.text
+    assert any(
+        rec.levelno == logging.WARNING
+        and "A" in rec.message
+        and "sensor.test_power" in rec.message
+        for rec in caplog.records
+    )
     assert coordinator.total_energy_kwh == pytest.approx(0.5)
     assert coordinator.total_cost_sek == pytest.approx(1.0)
     assert coordinator.power_kw is None

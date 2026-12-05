@@ -1,5 +1,5 @@
 # Version: 2026-12-05 - Sensorplattform för Power Cost Tracker
-"""Sensor platform for Power Cost Tracker."""
+"""Sensorplattform med tillståndsåterställning för Power Cost Tracker."""
 
 from __future__ import annotations
 
@@ -42,9 +42,21 @@ def _parse_restored_float(
     last_sensor_data: SensorExtraStoredData | None,
     last_state: State | None,
 ) -> float | None:
-    """Extract a finite float from RestoreSensor extra data or last state."""
+    """Extraherar ett finit flyttal från RestoreSensors extra data eller senaste state.
+
+    Försöker först läsa exakt sparad native_value från SensorExtraStoredData för att
+    bevara full decimalprecision och faller sedan tillbaka till state-strängen.
+
+    Parametrar:
+        last_sensor_data: Sparad extra sensordata från RestoreSensor.
+        last_state: Senast lagrat State-objekt i Home Assistant.
+
+    Returvärde:
+        Finit flyttal om giltigt sparat värde hittas, annars None.
+    """
     if last_sensor_data is not None and last_sensor_data.native_value is not None:
         raw_native = last_sensor_data.native_value
+        # Exkludera bool eftersom bool är en subklass till int i Python.
         if isinstance(raw_native, (int, float, Decimal)) and not isinstance(
             raw_native, bool
         ):
@@ -61,6 +73,7 @@ def _parse_restored_float(
                 if math.isfinite(value):
                     return value
 
+    # Fallback till senaste tillståndssträngen om extra sensordata saknas eller är ogiltig.
     if last_state is not None:
         stripped = last_state.state.strip()
         if stripped and stripped.lower() not in (STATE_UNAVAILABLE, STATE_UNKNOWN):
@@ -75,7 +88,14 @@ def _parse_restored_float(
 
 
 def _parse_restored_last_reset(last_state: State | None) -> datetime | None:
-    """Extract and normalize last_reset from a restored state's attributes."""
+    """Extraherar och normaliserar last_reset till UTC från ett återställt tillstånd.
+
+    Parametrar:
+        last_state: Senast lagrat State-objekt från Home Assistant.
+
+    Returvärde:
+        UTC-tidsstämpel som datetime om attributet är giltigt, annars None.
+    """
     if last_state is None:
         return None
     raw_reset = last_state.attributes.get(ATTR_LAST_RESET)
@@ -93,7 +113,13 @@ async def async_setup_entry(
     entry: PowerCostTrackerConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
-    """Set up Power Cost Tracker sensors from a config entry."""
+    """Skapar och registrerar kostnads- och energisensorerna för en konfigurationspost.
+
+    Parametrar:
+        hass: Home Assistant-instansen.
+        entry: Konfigurationsposten med koordinatorn i runtime_data.
+        async_add_entities: Callback för att registrera sensorerna.
+    """
     async_add_entities(
         [
             PowerCostTrackerCostSensor(entry),
@@ -103,7 +129,7 @@ async def async_setup_entry(
 
 
 class _PowerCostTrackerBaseSensor(RestoreSensor):
-    """Base sensor shared by cost and energy entities."""
+    """Gemensam basklass för kostnads- och energisensorerna med RestoreSensor-stöd."""
 
     _attr_has_entity_name = True
     _attr_should_poll = False
@@ -114,7 +140,12 @@ class _PowerCostTrackerBaseSensor(RestoreSensor):
         entry: PowerCostTrackerConfigEntry,
         unique_id_suffix: str,
     ) -> None:
-        """Initialize the base sensor."""
+        """Initierar gemensamma enhets- och identifieringsegenskaper för sensorn.
+
+        Parametrar:
+            entry: Konfigurationsposten för den aktuella mätpunkten.
+            unique_id_suffix: Unikt suffix ('cost' eller 'energy') för entitetens unique_id.
+        """
         self._coordinator: PowerCostTrackerCoordinator = entry.runtime_data
         self._attr_unique_id = f"{entry.entry_id}_{unique_id_suffix}"
         self._attr_device_info = DeviceInfo(
@@ -127,23 +158,28 @@ class _PowerCostTrackerBaseSensor(RestoreSensor):
 
     @property
     def last_reset(self) -> datetime:
-        """Return the UTC timestamp of the last counter reset."""
+        """Returnerar UTC-tidsstämpeln för senaste nollställning av räknaren."""
         return self._coordinator.last_reset
 
     @callback
     def _handle_coordinator_update(self) -> None:
-        """Write updated state when notified by the coordinator."""
+        """Skriver uppdaterat sensortillstånd till Home Assistant när koordinatorn notifierar."""
         self.async_write_ha_state()
 
     @callback
     def _restore_coordinator_values(
         self, restored_value: float | None, restored_reset: datetime | None
     ) -> None:
-        """Restore sensor-specific values into the coordinator."""
+        """Återställer sensorspecifikt värde och tidsstämpel in i koordinatorn.
+
+        Parametrar:
+            restored_value: Återställt ackumulerat värde, eller None om inget hittades.
+            restored_reset: Återställd UTC-tidsstämpel för last_reset, eller None.
+        """
         raise NotImplementedError
 
     async def async_added_to_hass(self) -> None:
-        """Restore previous state and subscribe to coordinator updates."""
+        """Återställer sparat tillstånd vid uppstart och prenumererar på koordinatorn."""
         await super().async_added_to_hass()
 
         last_sensor_data = await self.async_get_last_sensor_data()
@@ -154,13 +190,14 @@ class _PowerCostTrackerBaseSensor(RestoreSensor):
         if restored_value is not None or restored_reset is not None:
             self._restore_coordinator_values(restored_value, restored_reset)
 
+        # Registrera lyssnaren med async_on_remove så att den städas bort vid borttagning.
         self.async_on_remove(
             self._coordinator.async_add_listener(self._handle_coordinator_update)
         )
 
 
 class PowerCostTrackerCostSensor(_PowerCostTrackerBaseSensor):
-    """Sensor tracking accumulated electricity cost in SEK."""
+    """Sensor som spårar ackumulerad elkostnad i SEK."""
 
     _attr_translation_key = "cost"
     _attr_device_class = SensorDeviceClass.MONETARY
@@ -168,17 +205,21 @@ class PowerCostTrackerCostSensor(_PowerCostTrackerBaseSensor):
     _attr_suggested_display_precision = PRECISION_COST
 
     def __init__(self, entry: PowerCostTrackerConfigEntry) -> None:
-        """Initialize the cost sensor."""
+        """Initierar kostnadssensorn.
+
+        Parametrar:
+            entry: Konfigurationsposten för den aktuella mätpunkten.
+        """
         super().__init__(entry, "cost")
 
     @property
     def native_value(self) -> float:
-        """Return the accumulated cost in SEK with full floating-point precision."""
+        """Returnerar ackumulerad kostnad i SEK med full intern flyttalsprecision."""
         return self._coordinator.total_cost_sek
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        """Return current price, cost rate, and last_reset attributes."""
+        """Returnerar aktuellt sammanlagt pris, kostnadstakt och last_reset."""
         return {
             ATTR_TOTAL_PRICE_SEK_PER_KWH: self._coordinator.total_price_sek_per_kwh,
             ATTR_COST_RATE_SEK_PER_HOUR: self._coordinator.cost_rate_sek_per_hour,
@@ -189,7 +230,12 @@ class PowerCostTrackerCostSensor(_PowerCostTrackerBaseSensor):
     def _restore_coordinator_values(
         self, restored_value: float | None, restored_reset: datetime | None
     ) -> None:
-        """Restore accumulated cost and last_reset into the coordinator."""
+        """Återställer ackumulerad kostnad och last_reset till koordinatorn.
+
+        Parametrar:
+            restored_value: Återställd kostnad i SEK, eller None.
+            restored_reset: Återställd tidpunkt för senaste nollställning, eller None.
+        """
         value = (
             restored_value
             if restored_value is not None
@@ -199,7 +245,7 @@ class PowerCostTrackerCostSensor(_PowerCostTrackerBaseSensor):
 
 
 class PowerCostTrackerEnergySensor(_PowerCostTrackerBaseSensor):
-    """Sensor tracking accumulated energy consumption in kWh."""
+    """Sensor som spårar ackumulerad energiförbrukning i kWh."""
 
     _attr_translation_key = "energy"
     _attr_device_class = SensorDeviceClass.ENERGY
@@ -207,17 +253,21 @@ class PowerCostTrackerEnergySensor(_PowerCostTrackerBaseSensor):
     _attr_suggested_display_precision = PRECISION_ENERGY
 
     def __init__(self, entry: PowerCostTrackerConfigEntry) -> None:
-        """Initialize the energy sensor."""
+        """Initierar energisensorn.
+
+        Parametrar:
+            entry: Konfigurationsposten för den aktuella mätpunkten.
+        """
         super().__init__(entry, "energy")
 
     @property
     def native_value(self) -> float:
-        """Return the accumulated energy in kWh with full floating-point precision."""
+        """Returnerar ackumulerad energi i kWh med full intern flyttalsprecision."""
         return self._coordinator.total_energy_kwh
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        """Return current normalized power and last_reset attributes."""
+        """Returnerar aktuell normaliserad effekt i kW och last_reset."""
         return {
             ATTR_POWER_KW: self._coordinator.power_kw,
             ATTR_LAST_RESET: self._coordinator.last_reset.isoformat(),
@@ -227,7 +277,12 @@ class PowerCostTrackerEnergySensor(_PowerCostTrackerBaseSensor):
     def _restore_coordinator_values(
         self, restored_value: float | None, restored_reset: datetime | None
     ) -> None:
-        """Restore accumulated energy and last_reset into the coordinator."""
+        """Återställer ackumulerad energi och last_reset till koordinatorn.
+
+        Parametrar:
+            restored_value: Återställd energimängd i kWh, eller None.
+            restored_reset: Återställd tidpunkt för senaste nollställning, eller None.
+        """
         value = (
             restored_value
             if restored_value is not None
