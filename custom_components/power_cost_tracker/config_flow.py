@@ -4,12 +4,14 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     import probatio as vol
 else:
     import voluptuous as vol
+from homeassistant.components.sensor import SensorDeviceClass
 from homeassistant.config_entries import (
     ConfigEntry,
     ConfigFlow,
@@ -43,14 +45,17 @@ from .const import (
     ERROR_INVALID_ENTITY_DOMAIN,
     ERROR_INVALID_INITIAL_VALUE,
     ERROR_INVALID_NAME,
+    POWER_ENTITY_DOMAIN,
 )
+from .coordinator import normalize_entity_list
 
 
 class _DomainValidatingEntitySelector(EntitySelector):
     """Entitetsväljare som överlåter domänkontroll till flödets egen validering.
 
-    Genom att släppa igenom giltiga entitets-ID:n och tomma valfria strängar
-    kan flödet returnera de exakta felnycklar som specifikationen kräver.
+    Genom att släppa igenom giltiga entitets-ID:n, entitetslistor och tomma
+    valfria värden kan flödet returnera de exakta felnycklar som specifikationen
+    kräver samt automatiskt normalisera äldre enstaka strängvärden till lista.
     """
 
     def __init__(
@@ -58,15 +63,18 @@ class _DomainValidatingEntitySelector(EntitySelector):
         config: EntitySelectorConfig | None = None,
         *,
         allow_empty: bool = False,
+        allow_multiple: bool = False,
     ) -> None:
-        """Initierar entitetsväljaren med valfritt stöd för tomt fält.
+        """Initierar entitetsväljaren med valfritt stöd för tomt fält och lista.
 
         Parametrar:
-            config: Selektorkonfiguration för tillåtna domäner i gränssnittet.
-            allow_empty: Om True accepteras None eller tom sträng för valfria fält.
+            config: Selektorkonfiguration för tillåtna domäner och klasser i UI.
+            allow_empty: Om True accepteras None eller tomt värde.
+            allow_multiple: Om True hanteras indata som en lista av entitets-ID:n.
         """
         super().__init__(config)
         self._allow_empty = allow_empty
+        self._allow_multiple = allow_multiple
 
     def __call__(self, data: Any) -> str | list[str]:
         """Validerar selektorns indata och delegerar domänkontroll till flödet.
@@ -75,8 +83,32 @@ class _DomainValidatingEntitySelector(EntitySelector):
             data: Rådata från användarens formulärinmatning.
 
         Returvärde:
-            Rensad sträng eller validerat entitets-ID.
+            Rensad sträng, validerat entitets-ID eller lista av entitets-ID:n.
         """
+        if self._allow_multiple:
+            if data is None:
+                return []
+            # Bakåtkompatibel normalisering om äldre strängvärde skickas in.
+            if isinstance(data, str):
+                stripped = data.strip()
+                if not stripped:
+                    return []
+                if valid_entity_id(stripped):
+                    return [stripped]
+                return super().__call__(data)
+            if isinstance(data, list):
+                normalized: list[str] = []
+                for item in data:
+                    if not isinstance(item, str):
+                        return super().__call__(data)
+                    stripped = item.strip()
+                    if not valid_entity_id(stripped):
+                        return super().__call__(data)
+                    if stripped not in normalized:
+                        normalized.append(stripped)
+                return normalized
+            return super().__call__(data)
+
         # Tillåt rensat/tomt valfritt fält så att användaren kan ta bort påslagsentitet.
         if self._allow_empty and (
             data is None or (isinstance(data, str) and not data.strip())
@@ -103,6 +135,25 @@ class _InitialValueSelector(NumberSelector):
         if data is None or isinstance(data, (int, float, str)):
             return data
         return super().__call__(data)
+
+
+def _power_entity_selector() -> EntitySelector:
+    """Skapar en multiselect-väljare för noll, en eller flera effektsensorer.
+
+    Begränsar UI-listan till sensor-domänen med enhetsklass power.
+
+    Returvärde:
+        Konfigurerad EntitySelector-instans med multiple=True.
+    """
+    return _DomainValidatingEntitySelector(
+        EntitySelectorConfig(
+            domain=POWER_ENTITY_DOMAIN,
+            device_class=SensorDeviceClass.POWER,
+            multiple=True,
+        ),
+        allow_empty=True,
+        allow_multiple=True,
+    )
 
 
 def _entity_selector(*, allow_empty: bool = False) -> EntitySelector:
@@ -154,7 +205,7 @@ def _build_entity_schema(
     fields: dict[vol.Marker, Any] = {}
     if include_name:
         fields[vol.Required(CONF_NAME)] = TextSelector()
-    fields[vol.Required(CONF_POWER_ENTITY)] = _entity_selector()
+    fields[vol.Optional(CONF_POWER_ENTITY, default=[])] = _power_entity_selector()
     fields[vol.Required(CONF_PRICE_ENTITY)] = _entity_selector()
     fields[vol.Optional(CONF_SURCHARGE_ENTITY)] = _entity_selector(allow_empty=True)
     if include_initial_values:
@@ -167,18 +218,24 @@ def _build_entity_schema(
     return vol.Schema(fields)
 
 
-def _validate_entity_field(hass: HomeAssistant, entity_id: str) -> str | None:
+def _validate_entity_field(
+    hass: HomeAssistant,
+    entity_id: str,
+    *,
+    allowed_domains: Sequence[str] = ALLOWED_ENTITY_DOMAINS,
+) -> str | None:
     """Validerar att ett entitets-ID har tillåten domän och finns i Home Assistant.
 
     Parametrar:
         hass: Home Assistant-instansen.
         entity_id: Entitets-ID att kontrollera.
+        allowed_domains: Tillåtna domännamn för fältet.
 
     Returvärde:
         Felnyckel vid ogiltig entitet, annars None.
     """
     domain = entity_id.split(".", 1)[0] if "." in entity_id else ""
-    if domain not in ALLOWED_ENTITY_DOMAINS:
+    if domain not in allowed_domains:
         return ERROR_INVALID_ENTITY_DOMAIN
     # Befintliga entiteter med tillståndet unavailable/unknown har ett State-objekt och accepteras.
     if hass.states.get(entity_id) is None:
@@ -189,7 +246,7 @@ def _validate_entity_field(hass: HomeAssistant, entity_id: str) -> str | None:
 def _validate_entities(
     hass: HomeAssistant,
     user_input: dict[str, Any],
-) -> tuple[dict[str, str], dict[str, str]]:
+) -> tuple[dict[str, str], dict[str, Any]]:
     """Validerar källentiteterna och returnerar fel samt rensade värden.
 
     Parametrar:
@@ -197,17 +254,28 @@ def _validate_entities(
         user_input: Användarens inskickade formulärdata.
 
     Returvärde:
-        En tupel (errors, cleaned) med eventuella fältfel och trimmade entitets-ID:n.
+        En tupel (errors, cleaned) med eventuella fältfel och rensade entiteter.
     """
     errors: dict[str, str] = {}
-    cleaned: dict[str, str] = {}
+    cleaned: dict[str, Any] = {}
 
-    for field in (CONF_POWER_ENTITY, CONF_PRICE_ENTITY):
-        entity_id = str(user_input.get(field, "")).strip()
-        if error := _validate_entity_field(hass, entity_id):
-            errors[field] = error
-        else:
-            cleaned[field] = entity_id
+    power_entities = normalize_entity_list(user_input.get(CONF_POWER_ENTITY))
+    for power_entity_id in power_entities:
+        if error := _validate_entity_field(
+            hass,
+            power_entity_id,
+            allowed_domains=(POWER_ENTITY_DOMAIN,),
+        ):
+            errors[CONF_POWER_ENTITY] = error
+            break
+    if CONF_POWER_ENTITY not in errors:
+        cleaned[CONF_POWER_ENTITY] = power_entities
+
+    price_entity = str(user_input.get(CONF_PRICE_ENTITY, "")).strip()
+    if error := _validate_entity_field(hass, price_entity):
+        errors[CONF_PRICE_ENTITY] = error
+    else:
+        cleaned[CONF_PRICE_ENTITY] = price_entity
 
     raw_surcharge = user_input.get(CONF_SURCHARGE_ENTITY)
     surcharge_entity = raw_surcharge.strip() if isinstance(raw_surcharge, str) else ""
@@ -311,7 +379,12 @@ def _current_options_with_fallback(config_entry: ConfigEntry) -> dict[str, Any]:
     options = config_entry.options
     data = config_entry.data
 
-    power_entity = options.get(CONF_POWER_ENTITY, data.get(CONF_POWER_ENTITY))
+    # En tom lista [] i options betyder att användaren medvetet rensat effektsensorerna.
+    if CONF_POWER_ENTITY in options:
+        raw_power = options[CONF_POWER_ENTITY]
+    else:
+        raw_power = data.get(CONF_POWER_ENTITY)
+    power_entities = normalize_entity_list(raw_power)
     price_entity = options.get(CONF_PRICE_ENTITY, data.get(CONF_PRICE_ENTITY))
 
     if CONF_SURCHARGE_ENTITY in options:
@@ -337,6 +410,7 @@ def _current_options_with_fallback(config_entry: ConfigEntry) -> dict[str, Any]:
     initial_cost = _parse_non_negative_float(raw_initial_cost, DEFAULT_INITIAL_COST_SEK)
 
     suggested: dict[str, Any] = {
+        CONF_POWER_ENTITY: power_entities,
         CONF_INITIAL_ENERGY_KWH: (
             initial_energy if initial_energy is not None else DEFAULT_INITIAL_ENERGY_KWH
         ),
@@ -344,8 +418,6 @@ def _current_options_with_fallback(config_entry: ConfigEntry) -> dict[str, Any]:
             initial_cost if initial_cost is not None else DEFAULT_INITIAL_COST_SEK
         ),
     }
-    if power_entity:
-        suggested[CONF_POWER_ENTITY] = power_entity
     if price_entity:
         suggested[CONF_PRICE_ENTITY] = price_entity
     if surcharge_entity:

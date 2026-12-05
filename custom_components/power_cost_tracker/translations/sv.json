@@ -6,13 +6,13 @@
         "description": "Konfigurera en energi- och elkostnadsmätare från effekt-, elpris- och valfri påslagsentitet.",
         "data": {
           "name": "Namn",
-          "power_entity": "Effektsensor",
+          "power_entity": "Effektsensorer (valfri lista)",
           "price_entity": "Elprissensor",
           "surcharge_entity": "Påslagssensor (valfri)"
         },
         "data_description": {
           "name": "Visningsnamn för enheten och dess entiteter.",
-          "power_entity": "Källentitet som rapporterar aktuell effekt i W eller kW.",
+          "power_entity": "Välj noll, en eller flera effektsensorer som rapporterar effekt i W eller kW.",
           "price_entity": "Källentitet som rapporterar aktuellt elpris (t.ex. SEK/kWh, kr/kWh eller öre/kWh).",
           "surcharge_entity": "Valfri entitet för elöverföring, skatt eller påslag per kWh."
         }
@@ -21,7 +21,7 @@
     "error": {
       "invalid_name": "Namnet får inte vara tomt.",
       "entity_not_found": "Den valda entiteten kunde inte hittas.",
-      "invalid_entity_domain": "Endast entiteter från domänen sensor eller input_number stöds."
+      "invalid_entity_domain": "Ogiltig entitetsdomän för valt fält (effektsensorer måste vara sensorer; pris och påslag kan vara sensor eller input_number)."
     }
   },
   "options": {
@@ -30,14 +30,14 @@
         "title": "Konfigurera Power Cost Tracker",
         "description": "Byt ut källentiteter utan att nollställa ackumulerad energi eller kostnad.",
         "data": {
-          "power_entity": "Effektsensor",
+          "power_entity": "Effektsensorer (valfri lista)",
           "price_entity": "Elprissensor",
           "surcharge_entity": "Påslagssensor (valfri)",
           "initial_energy_kwh": "Startvärde energi (kWh)",
           "initial_cost_sek": "Startvärde kostnad exkl. moms (SEK)"
         },
         "data_description": {
-          "power_entity": "Källentitet som rapporterar aktuell effekt i W eller kW.",
+          "power_entity": "Välj noll, en eller flera effektsensorer som rapporterar effekt i W eller kW.",
           "price_entity": "Källentitet som rapporterar aktuellt elpris (t.ex. SEK/kWh, kr/kWh eller öre/kWh).",
           "surcharge_entity": "Valfri entitet för elöverföring, skatt eller påslag per kWh. Lämna tomt för att ta bort.",
           "initial_energy_kwh": "Energi som förbrukats innan mätningen påbörjades (adderas till totalen och nollställs vid Nollställ).",
@@ -47,7 +47,7 @@
     },
     "error": {
       "entity_not_found": "Den valda entiteten kunde inte hittas.",
-      "invalid_entity_domain": "Endast entiteter från domänen sensor eller input_number stöds.",
+      "invalid_entity_domain": "Ogiltig entitetsdomän för valt fält (effektsensorer måste vara sensorer; pris och påslag kan vara sensor eller input_number).",
       "invalid_initial_value": "Ange ett giltigt icke-negativt tal."
     }
   },

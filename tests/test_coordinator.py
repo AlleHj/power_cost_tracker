@@ -1,10 +1,11 @@
-# Version: 2026-12-05 - Enhetstester för beräkningsmotor och livscykel (Task 3 / AC-5, AC-6, AC-7, AC-8, AC-12, AC-14)
+# Version: 2026-12-05 - Enhetstester för beräkningsmotor och livscykel (Task 3, 8 / AC-5..AC-17)
 """Tests for Power Cost Tracker coordinator and integration lifecycle."""
 
 from __future__ import annotations
 
 import logging
 from datetime import UTC, datetime, timedelta
+from typing import Any
 from unittest.mock import patch
 
 import pytest
@@ -26,6 +27,7 @@ from custom_components.power_cost_tracker.const import (
 )
 from custom_components.power_cost_tracker.coordinator import (
     PowerCostTrackerCoordinator,
+    normalize_entity_list,
     resolve_source_entities,
 )
 from tests.ha_compat import (
@@ -61,12 +63,15 @@ def _set_sources(
 def _create_entry(
     *,
     with_surcharge: bool = True,
-    options: dict[str, str] | None = None,
+    power_entities: list[str] | str | None = None,
+    options: dict[str, Any] | None = None,
 ) -> MockConfigEntry:
     """Create a MockConfigEntry for power_cost_tracker."""
-    data = {
+    data: dict[str, Any] = {
         CONF_NAME: "Testmätare",
-        CONF_POWER_ENTITY: "sensor.test_power",
+        CONF_POWER_ENTITY: (
+            ["sensor.test_power"] if power_entities is None else power_entities
+        ),
         CONF_PRICE_ENTITY: "sensor.test_price",
     }
     if with_surcharge:
@@ -745,7 +750,7 @@ async def test_options_flow_reload_updates_entities_and_clears_surcharge_cleanly
     result2 = await hass.config_entries.options.async_configure(
         result["flow_id"],
         user_input={
-            CONF_POWER_ENTITY: "sensor.new_power",
+            CONF_POWER_ENTITY: ["sensor.new_power"],
             CONF_PRICE_ENTITY: "sensor.new_price",
             CONF_SURCHARGE_ENTITY: "",
         },
@@ -759,7 +764,7 @@ async def test_options_flow_reload_updates_entities_and_clears_surcharge_cleanly
 
     new_coordinator = entry.runtime_data
     assert new_coordinator is not old_coordinator
-    assert new_coordinator.power_entity == "sensor.new_power"
+    assert new_coordinator.power_entities == ["sensor.new_power"]
     assert new_coordinator.price_entity == "sensor.new_price"
     assert new_coordinator.surcharge_entity is None
     assert new_coordinator.power_kw == pytest.approx(2.0)
@@ -779,7 +784,7 @@ async def test_options_flow_reload_updates_entities_and_clears_surcharge_cleanly
 
 
 def test_resolve_source_entities_variants() -> None:
-    """Verify resolve_source_entities handles data fallback, options override, and cleared surcharge."""
+    """Verify resolve_source_entities handles data fallback, options override, cleared lists, and legacy strings."""
     base_data = {
         CONF_NAME: "Test",
         CONF_POWER_ENTITY: "sensor.p1",
@@ -789,7 +794,7 @@ def test_resolve_source_entities_variants() -> None:
 
     entry_no_opts = MockConfigEntry(domain=DOMAIN, data=base_data, options={})
     assert resolve_source_entities(entry_no_opts) == (
-        "sensor.p1",
+        ["sensor.p1"],
         "sensor.pr1",
         "sensor.s1",
     )
@@ -797,10 +802,24 @@ def test_resolve_source_entities_variants() -> None:
     entry_cleared_implicit = MockConfigEntry(
         domain=DOMAIN,
         data=base_data,
-        options={CONF_POWER_ENTITY: "sensor.p2", CONF_PRICE_ENTITY: "sensor.pr2"},
+        options={
+            CONF_POWER_ENTITY: ["sensor.p2", "sensor.p3", "sensor.p2"],
+            CONF_PRICE_ENTITY: "sensor.pr2",
+        },
     )
     assert resolve_source_entities(entry_cleared_implicit) == (
-        "sensor.p2",
+        ["sensor.p2", "sensor.p3"],
+        "sensor.pr2",
+        None,
+    )
+
+    entry_cleared_power_list = MockConfigEntry(
+        domain=DOMAIN,
+        data=base_data,
+        options={CONF_POWER_ENTITY: [], CONF_PRICE_ENTITY: "sensor.pr2"},
+    )
+    assert resolve_source_entities(entry_cleared_power_list) == (
+        [],
         "sensor.pr2",
         None,
     )
@@ -815,7 +834,210 @@ def test_resolve_source_entities_variants() -> None:
         },
     )
     assert resolve_source_entities(entry_with_opt_surcharge) == (
-        "sensor.p2",
+        ["sensor.p2"],
         "sensor.pr2",
         "sensor.s2",
     )
+    assert normalize_entity_list(None) == []
+    assert normalize_entity_list("  sensor.a  ") == ["sensor.a"]
+
+
+async def test_multiple_mixed_w_and_kw_power_sensors_sum_and_integrate(
+    hass: HomeAssistant,
+    enable_custom_integrations_for_test: None,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Verifierar AC-17: blandade W- och kW-sensorer summeras och integreras exakt."""
+    freezer.move_to("2026-12-05T10:00:00+00:00")
+    hass.states.async_set("sensor.p_w1", "500", {"unit_of_measurement": "W"})
+    hass.states.async_set("sensor.p_kw", "1.2", {"unit_of_measurement": "kW"})
+    hass.states.async_set("sensor.p_w2", "300", {"unit_of_measurement": "w"})
+    hass.states.async_set(
+        "sensor.test_price", "2.00", {"unit_of_measurement": "SEK/kWh"}
+    )
+
+    entry = _create_entry(
+        with_surcharge=False,
+        power_entities=["sensor.p_w1", "sensor.p_kw", "sensor.p_w2"],
+    )
+    coordinator = await _setup_entry(hass, entry)
+
+    # 500 W + 1.2 kW (1200 W) + 300 W = 2000 W = 2.0 kW
+    assert coordinator.power_kw == pytest.approx(2.0)
+    assert coordinator.cost_rate_sek_per_hour == pytest.approx(4.0)
+
+    # Integrera 30 min -> 1.0 kWh, 2.0 SEK, uppdatera därefter kW-sensorn till 2.2 kW -> 3.0 kW totalt
+    freezer.tick(timedelta(minutes=30))
+    hass.states.async_set("sensor.p_kw", "2.2", {"unit_of_measurement": "kW"})
+    await hass.async_block_till_done()
+
+    assert coordinator.total_energy_kwh == pytest.approx(1.0)
+    assert coordinator.total_cost_sek == pytest.approx(2.0)
+    assert coordinator.power_kw == pytest.approx(3.0)
+
+    # Nästa 30 min -> +1.5 kWh = 2.5 kWh, +3.0 SEK = 5.0 SEK
+    freezer.tick(timedelta(minutes=30))
+    hass.states.async_set("sensor.p_w1", "0", {"unit_of_measurement": "W"})
+    await hass.async_block_till_done()
+
+    assert coordinator.total_energy_kwh == pytest.approx(2.5)
+    assert coordinator.total_cost_sek == pytest.approx(5.0)
+    assert coordinator.power_kw == pytest.approx(2.5)
+
+
+async def test_empty_power_entities_list_tracks_zero_watt_without_pause(
+    hass: HomeAssistant,
+    enable_custom_integrations_for_test: None,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Verifierar AC-17: tom lista [] rapporterar 0.0 kW utan att pausa eller krascha."""
+    freezer.move_to("2026-12-05T10:00:00+00:00")
+    _set_sources(hass, power="1500", price="1.50", surcharge=None)
+    entry = _create_entry(with_surcharge=False, power_entities=[])
+    coordinator = await _setup_entry(hass, entry)
+
+    assert coordinator.power_entities == []
+    assert coordinator.power_kw == 0.0
+    assert coordinator.total_price_sek_per_kwh == pytest.approx(1.5)
+    assert coordinator.cost_rate_sek_per_hour == 0.0
+    assert coordinator.total_energy_kwh == 0.0
+    assert coordinator.total_cost_sek == 0.0
+
+    freezer.tick(timedelta(minutes=15))
+    async_fire_time_changed_exact(hass, dt_util.utcnow())
+    await hass.async_block_till_done()
+    assert coordinator.power_kw == 0.0
+    assert coordinator.total_energy_kwh == 0.0
+
+
+async def test_partial_and_total_invalid_power_sensors_in_list(
+    hass: HomeAssistant,
+    enable_custom_integrations_for_test: None,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Verifierar AC-17: enskilda ogiltiga effektsensorer skippas; totalt bortfall pausar."""
+    freezer.move_to("2026-12-05T10:00:00+00:00")
+    hass.states.async_set("sensor.p_a", "1000", {"unit_of_measurement": "W"})
+    hass.states.async_set("sensor.p_b", "0.5", {"unit_of_measurement": "kW"})
+    hass.states.async_set("sensor.p_c", STATE_UNAVAILABLE, {"unit_of_measurement": "W"})
+    hass.states.async_set(
+        "sensor.test_price", "2.00", {"unit_of_measurement": "SEK/kWh"}
+    )
+
+    entry = _create_entry(
+        with_surcharge=False,
+        power_entities=["sensor.p_a", "sensor.p_b", "sensor.p_c"],
+    )
+    coordinator = await _setup_entry(hass, entry)
+
+    # Endast giltiga sensorer summeras: 1000 W + 0.5 kW = 1.5 kW
+    assert coordinator.power_kw == pytest.approx(1.5)
+
+    # Gör sensor.p_b icke-numerisk och ta bort sensor.p_c: sensor.p_a håller mätningen igång
+    freezer.tick(timedelta(minutes=30))
+    hass.states.async_set("sensor.p_b", "not_a_number", {"unit_of_measurement": "kW"})
+    hass.states.async_remove("sensor.p_c")
+    await hass.async_block_till_done()
+
+    assert coordinator.total_energy_kwh == pytest.approx(0.75)
+    assert coordinator.total_cost_sek == pytest.approx(1.5)
+    assert coordinator.power_kw == pytest.approx(1.0)
+    assert coordinator.total_price_sek_per_kwh == pytest.approx(2.0)
+
+    # När även den sista effektsensorn blir unknown ska integreringen pausas
+    freezer.tick(timedelta(minutes=30))
+    hass.states.async_set("sensor.p_a", STATE_UNKNOWN, {"unit_of_measurement": "W"})
+    await hass.async_block_till_done()
+
+    assert coordinator.total_energy_kwh == pytest.approx(1.25)
+    assert coordinator.total_cost_sek == pytest.approx(2.5)
+    assert coordinator.power_kw is None
+    assert coordinator.total_price_sek_per_kwh is None
+    assert coordinator.cost_rate_sek_per_hour is None
+
+    # Återhämtning från totalt effektbortfall sker utan retroaktivt hopp
+    freezer.tick(timedelta(hours=2))
+    hass.states.async_set("sensor.p_b", "2.0", {"unit_of_measurement": "kW"})
+    await hass.async_block_till_done()
+
+    assert coordinator.power_kw == pytest.approx(2.0)
+    assert coordinator.total_energy_kwh == pytest.approx(1.25)
+
+
+async def test_options_flow_add_remove_clear_power_sensors_reloads_and_preserves_totals(
+    hass: HomeAssistant,
+    enable_custom_integrations_for_test: None,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Verifierar AC-17: tillägg, borttagning och rensning av effektsensorer över omladdning."""
+    freezer.move_to("2026-12-05T10:00:00+00:00")
+    hass.states.async_set("sensor.p1", "1000", {"unit_of_measurement": "W"})
+    hass.states.async_set("sensor.p2", "2.0", {"unit_of_measurement": "kW"})
+    hass.states.async_set(
+        "sensor.test_price", "2.00", {"unit_of_measurement": "SEK/kWh"}
+    )
+
+    entry = _create_entry(with_surcharge=False, power_entities=["sensor.p1"])
+    await _setup_entry(hass, entry)
+
+    # Integrera 30 min på sensor.p1 (1 kW) -> 0.5 kWh, 1.0 SEK
+    freezer.tick(timedelta(minutes=30))
+    init1 = await hass.config_entries.options.async_init(entry.entry_id)
+    save1 = await hass.config_entries.options.async_configure(
+        init1["flow_id"],
+        user_input={
+            CONF_POWER_ENTITY: ["sensor.p1", "sensor.p2"],
+            CONF_PRICE_ENTITY: "sensor.test_price",
+        },
+    )
+    assert save1["type"] == "create_entry"
+    await hass.async_block_till_done()
+
+    coord1 = entry.runtime_data
+    assert coord1.power_entities == ["sensor.p1", "sensor.p2"]
+    assert coord1.power_kw == pytest.approx(3.0)
+    assert coord1.total_energy_kwh == pytest.approx(0.5)
+    assert coord1.total_cost_sek == pytest.approx(1.0)
+
+    # Integrera 20 min med båda sensorerna (3 kW * 1/3 h = +1.0 kWh -> 1.5 kWh)
+    freezer.tick(timedelta(minutes=20))
+    init2 = await hass.config_entries.options.async_init(entry.entry_id)
+    save2 = await hass.config_entries.options.async_configure(
+        init2["flow_id"],
+        user_input={
+            CONF_POWER_ENTITY: ["sensor.p2"],
+            CONF_PRICE_ENTITY: "sensor.test_price",
+        },
+    )
+    assert save2["type"] == "create_entry"
+    await hass.async_block_till_done()
+
+    coord2 = entry.runtime_data
+    assert coord2.power_entities == ["sensor.p2"]
+    assert coord2.power_kw == pytest.approx(2.0)
+    assert coord2.total_energy_kwh == pytest.approx(1.5)
+
+    # Ändringar på borttagna sensor.p1 ska inte längre påverka beräkningen
+    hass.states.async_set("sensor.p1", "9000", {"unit_of_measurement": "W"})
+    await hass.async_block_till_done()
+    assert coord2.power_kw == pytest.approx(2.0)
+
+    # Rensa listan helt i OptionsFlow -> 0.0 kW och sensor.p2 ignoreras
+    init3 = await hass.config_entries.options.async_init(entry.entry_id)
+    save3 = await hass.config_entries.options.async_configure(
+        init3["flow_id"],
+        user_input={
+            CONF_POWER_ENTITY: [],
+            CONF_PRICE_ENTITY: "sensor.test_price",
+        },
+    )
+    assert save3["type"] == "create_entry"
+    await hass.async_block_till_done()
+
+    coord3 = entry.runtime_data
+    assert coord3.power_entities == []
+    assert coord3.power_kw == 0.0
+    assert coord3.total_energy_kwh == pytest.approx(1.5)
+    hass.states.async_set("sensor.p2", "5.0", {"unit_of_measurement": "kW"})
+    await hass.async_block_till_done()
+    assert coord3.power_kw == 0.0
