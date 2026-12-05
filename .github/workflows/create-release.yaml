@@ -1,3 +1,4 @@
+# Version: 2026-12-05 - Release-workflow med Node 24-kompatibla actions
 name: Create Release (Special)
 
 on:

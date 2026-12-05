@@ -1,3 +1,4 @@
+# Version: 2026-12-05 - Mall-workflow för nytt repository med Node 24-kompatibel checkout
 name: Create Repos
 
 on:

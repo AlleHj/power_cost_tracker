@@ -15,10 +15,6 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
-from pytest_homeassistant.common import (
-    MockConfigEntry,
-    async_fire_time_changed_exact,
-)
 
 from custom_components.power_cost_tracker.const import (
     CONF_NAME,
@@ -31,6 +27,10 @@ from custom_components.power_cost_tracker.const import (
 from custom_components.power_cost_tracker.coordinator import (
     PowerCostTrackerCoordinator,
     resolve_source_entities,
+)
+from tests.ha_compat import (
+    MockConfigEntry,
+    async_fire_time_changed_exact,
 )
 
 

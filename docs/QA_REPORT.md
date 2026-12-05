@@ -1,32 +1,28 @@
 STATUS: APPROVED
 
-# Version: 2026-12-05 - Slutlig QA- och CI-revisionsrapport (Testare)
+# Version: 2026-12-05 - Slutlig QA- och CI-simuleringsrapport (Testare)
 
 ## Sammanfattning
-Samtliga punkter från föregående underkännande har åtgärdats och verifierats på nytt enligt `AGENTS.md`, `docs/SPEC.md` och `.agents/agents/tester/agent.md`. Integrationen `power_cost_tracker` är nu **100 % godkänd** i samtliga lokala CI-, Hassfest-, kommentars-, dokumentations-, licens- och testkontroller.
+Samtliga krav i `AGENTS.md`, `docs/SPEC.md` och `.agents/agents/tester/agent.md` har verifierats efter åtgärd av GitHub Actions-flöden och testkompatibilitet. Integrationen, svenska kodkommentarer, svensk `README.md`, `LICENSE`, `hassfest` och simulerade CI-steg är **100 % godkända**.
 
-## Verifierade åtgärder
-1. **Hassfest (`services.yaml`):**
-   - `custom_components/power_cost_tracker/services.yaml` har korrigerats så att otillåten `device`-nyckel under `reset.target` tagits bort (`target.entity` med `integration: power_cost_tracker` och `domain: [sensor, button]` kvarstår).
-   - `python3 -m script.hassfest --integration-path .../custom_components/power_cost_tracker` rapporterar **`Integrations: 1`**, **`Invalid integrations: 0`**.
-2. **GitHub Actions CI-workflows (`.github/workflows/`):**
-   - Uppgraderade från utfasade Node.js 20-versioner till Node 24-kompatibla majorversioner i `ci.yaml`, `auto-bump-patch.yaml`, `create-release.yaml`, `create_repo.yml` och `next.yaml` (`actions/checkout@v6`, `actions/setup-python@v6`, `actions/upload-artifact@v6`, `softprops/action-gh-release@v3`).
-   - Domännamnet `power_cost_tracker` stämmer i `ci.yaml` och `next.yaml`.
-3. **Svenska docstrings och inline-kommentarer:**
-   - Samtliga 6 Python-moduler (`__init__.py`, `button.py`, `config_flow.py`, `const.py`, `coordinator.py`, `sensor.py`) har verifierats ha `# Version: YYYY-MM-DD - ...`-stämpel, svenska docstrings på modul, klasser, metoder och funktioner (maskinellt kontrollerat via `ast` i `tests/test_services.py`), samt svenska inline-kommentarer vid komplex logik.
-4. **Svensk dokumentation och licens:**
-   - `README.md`: Skriven på klar och tydlig svenska och stämmer exakt överens med entiteter, konfiguration, enhetsnormalisering och `power_cost_tracker.reset`.
-   - `LICENSE`: Innehåller komplett `MIT License`-text med `Copyright (c) 2026 AlleHj`.
-5. **Uppdaterad testsvit (`tests/`):**
-   - `tests/test_services.py` uppdaterad för Hassfest-giltig `services.yaml` samt utökad med automatisk kontroll av docstrings (via `ast`) och frånvaro av utfasade action-taggar i `.github/workflows/`.
-   - `tests/test_coordinator.py` uppdaterad för språkoberoende verifiering av varningsloggning vid okänd effektenhet (`'A'`).
+## Verifierade åtgärder och CI-simulering
+1. **GitHub Actions CI-hygien (`.github/workflows/`):**
+   - `ci.yaml` och `next.yaml` har uppdaterats med `ignore: brands, categories` för `hacs/action`, samtliga `continue-on-error: true` och maskerande `exit 0` efter `pytest` har tagits bort, och samtliga workflow-filer har `# Version: 2026-12-05 - ...` och Node 24-kompatibla actions (`@v6` / `action-gh-release@v3`).
+   - `test-next` i både `ci.yaml` och `next.yaml` klonar nu `home-assistant/core.git` (`--depth 1 --branch dev`) och installerar HA Core tillsammans med `packages/pytest-homeassistant` utan att blanda in `pytest-homeassistant-custom-component` eller `sitecustomize.py`-hack.
+2. **Testkompatibilitet mellan stabil CI och HA `dev` (`tests/`):**
+   - Skapat `tests/ha_compat.py` som väljer `pytest_homeassistant_custom_component.common` (för `test-current` i CI) med fallback till `pytest_homeassistant.common` (för `test-next` / Dev Container).
+   - Uppdaterat `pytest.ini` (`testpaths = tests`), `tests/__init__.py` och `tests/conftest.py` med svenska docstrings.
+   - Utökat `tests/test_services.py` med automatiserad kontroll av `hacs/action` (`ignore: brands, categories`), `COMPONENT: power_cost_tracker`, frånvaro av Node 20-actions, frånvaro av `continue-on-error: true`/`exit 0` samt att `test-next` inte blandar `pytest-homeassistant-custom-component` med `core.git@dev`.
+   - Lokal CI-simulering med exakt `test-next`-kommandot `pytest tests -p no:respx` mot Dev Containerns HA `dev`-miljö (Python 3.14) passerade med **97 passed**.
 
 ## Resultat från obligatoriska verifieringskommandon
 - **Hassfest:** `Integrations: 1`, `Invalid integrations: 0`
 - **HACS & JSON-kontroll:** Godkänd (exit code `0`)
+- **Workflow YAML-syntax:** Godkänd för samtliga filer i `.github/workflows/`
 - **`ruff check .`:** `All checks passed!`
-- **`ruff format --check custom_components/ tests/`:** `13 files already formatted`
+- **`ruff format --check custom_components/ tests/`:** `14 files already formatted`
 - **`mypy custom_components/`:** `Success: no issues found in 6 source files`
+- **`pytest tests -p no:respx`:** **97 passed**
 - **`pytest tests/ -v --cov=custom_components --cov-report=term-missing`:** **97 passed** (`0 failed`, `0 skipped`), total kodtäckning **99 %**:
   - `custom_components/power_cost_tracker/__init__.py`: 34 stmts, 0 miss (**100 %**)
   - `custom_components/power_cost_tracker/button.py`: 19 stmts, 0 miss (**100 %**)

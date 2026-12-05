@@ -1,4 +1,4 @@
-# Version: 2026-10-13 - Bevarade originalkommentarer, låst Python till 3.14, applicerat sitecustomize-fix samt continue-on-error på test-steget
+# Version: 2026-12-05 - Nattlig Test Next-workflow med ren HA Dev-installation utan felmaskering
 name: Test Next
 
 on:
@@ -10,7 +10,6 @@ env:
   COMPONENT: power_cost_tracker
 
 jobs:
-  # Vi kör alltid validate/lint först. Är koden trasig vill vi veta det innan vi kör tunga tester.
   validate:
     name: Validate & Package
     runs-on: ubuntu-latest
@@ -23,7 +22,7 @@ jobs:
         uses: hacs/action@main
         with:
           category: integration
-          ignore: brands
+          ignore: brands, categories
 
   lint:
     name: Lint Code (Ruff)
@@ -40,12 +39,11 @@ jobs:
       - name: Run Ruff
         run: ruff check .
 
-  # HUVUDNUMRET: Endast Test Next.
   test-next:
     name: Test Next (Dev/Future)
     runs-on: ubuntu-latest
     needs: [validate, lint]
-    
+
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -59,34 +57,20 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libpcap-dev
-          
-          pip install pytest pytest-homeassistant-custom-component
+          echo "Installing Home Assistant Dev/Nightly from core.git@dev..."
+          git clone --depth 1 --branch dev https://github.com/home-assistant/core.git /tmp/home-assistant-core
+          pip install --upgrade pip
+          pip install /tmp/home-assistant-core /tmp/home-assistant-core/packages/pytest-homeassistant
           if [ -f requirements_test.txt ]; then pip install -r requirements_test.txt; fi
           if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
-          
-          # Tvinga installation av HA Dev
-          echo "⚠️ Installing Home Assistant Dev/Nightly..."
-          pip install git+https://github.com/home-assistant/core.git@dev --upgrade --force-reinstall
-          # Förhindra att pytest kraschar på httpx-import före HA alias-anrop
-          python -c "import site, pathlib; pathlib.Path(site.getsitepackages()[0], 'sitecustomize.py').write_text('try:\n    import httpx2\n    httpx2.alias_httpx()\nexcept Exception:\n    pass\n')"
 
       - name: Run Tests
-        continue-on-error: true
         run: |
-          # 1. Kolla om mappen 'tests' finns i roten (standard)
           if [ -d "tests" ]; then
-            echo "✅ Hittade tester i roten. Kör..."
-            pytest tests
-            exit 0
+            pytest tests -p no:respx
+          elif [ -d "custom_components/${{ env.COMPONENT }}/tests" ]; then
+            pytest "custom_components/${{ env.COMPONENT }}/tests" -p no:respx
+          else
+            echo "Inga tester hittades."
+            exit 1
           fi
-
-          # 2. Kolla om mappen finns inuti komponenten (HACS-struktur)
-          if [ -d "custom_components/${{ env.COMPONENT }}/tests" ]; then
-            echo "✅ Hittade tester i komponenten. Kör..."
-            pytest "custom_components/${{ env.COMPONENT }}/tests"
-            exit 0
-          fi
-
-          # 3. Om inget hittas: Var glad ändå!
-          echo "⚠️ Inga tester hittades. Hoppar över test-steget."
-          exit 0

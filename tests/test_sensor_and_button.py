@@ -30,12 +30,6 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.device_registry import DeviceEntryType
 from homeassistant.util import dt as dt_util
-from pytest_homeassistant.common import (
-    MockConfigEntry,
-    async_fire_time_changed_exact,
-    mock_restore_cache,
-    mock_restore_cache_with_extra_data,
-)
 
 from custom_components.power_cost_tracker.const import (
     ATTR_COST_RATE_SEK_PER_HOUR,
@@ -58,6 +52,12 @@ from custom_components.power_cost_tracker.sensor import (
     PowerCostTrackerEnergySensor,
     _parse_restored_float,
     _parse_restored_last_reset,
+)
+from tests.ha_compat import (
+    MockConfigEntry,
+    async_fire_time_changed_exact,
+    mock_restore_cache,
+    mock_restore_cache_with_extra_data,
 )
 
 

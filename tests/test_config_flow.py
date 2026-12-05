@@ -13,7 +13,6 @@ from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType, InvalidData
 from homeassistant.helpers import selector
-from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.power_cost_tracker.const import (
     CONF_NAME,
@@ -25,6 +24,7 @@ from custom_components.power_cost_tracker.const import (
     ERROR_INVALID_ENTITY_DOMAIN,
     ERROR_INVALID_NAME,
 )
+from tests.ha_compat import MockConfigEntry
 
 COMPONENT_DIR = (
     Path(__file__).resolve().parent.parent / "custom_components" / "power_cost_tracker"

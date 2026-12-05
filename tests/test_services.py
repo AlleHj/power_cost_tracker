@@ -18,7 +18,6 @@ from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import service, translation
-from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.power_cost_tracker.const import (
     ATTR_LAST_RESET,
@@ -28,6 +27,7 @@ from custom_components.power_cost_tracker.const import (
     DOMAIN,
     SERVICE_RESET,
 )
+from tests.ha_compat import MockConfigEntry
 
 COMPONENT_DIR = (
     Path(__file__).resolve().parent.parent / "custom_components" / "power_cost_tracker"
@@ -149,10 +149,34 @@ async def test_all_component_python_files_present_with_version_header() -> None:
     workflows_dir = Path(__file__).resolve().parent.parent / ".github" / "workflows"
     for wf_path in sorted(workflows_dir.glob("*.y*ml")):
         wf_text = wf_path.read_text(encoding="utf-8")
+        wf_data = yaml.safe_load(wf_text)
+        assert isinstance(wf_data, dict), wf_path.name
         assert "actions/checkout@v4" not in wf_text, wf_path.name
         assert "actions/setup-python@v5" not in wf_text, wf_path.name
         assert "actions/upload-artifact@v4" not in wf_text, wf_path.name
         assert "softprops/action-gh-release@v1" not in wf_text, wf_path.name
+        assert "continue-on-error: true" not in wf_text, wf_path.name
+        if "COMPONENT:" in wf_text:
+            assert wf_data.get("env", {}).get("COMPONENT") == DOMAIN, wf_path.name
+        if "hacs/action" in wf_text:
+            assert "ignore: brands, categories" in wf_text, wf_path.name
+        if "core.git@dev" in wf_text or "core.git" in wf_text:
+            assert "pytest-homeassistant-custom-component" not in wf_text or (
+                "test-current" in wf_data.get("jobs", {})
+            ), wf_path.name
+            test_next_job = wf_data.get("jobs", {}).get("test-next")
+            if test_next_job is not None:
+                job_text = yaml.safe_dump(test_next_job)
+                assert "pytest-homeassistant-custom-component" not in job_text, (
+                    wf_path.name
+                )
+        for job in wf_data.get("jobs", {}).values():
+            for step in job.get("steps", []):
+                run_cmd = step.get("run", "")
+                if "pytest " in run_cmd:
+                    assert "exit 0" not in run_cmd, (
+                        f"Maskerad exit 0 efter pytest i {wf_path.name}"
+                    )
 
 
 async def test_reset_service_by_entity_id_deduplicates_and_finalizes_interval(
