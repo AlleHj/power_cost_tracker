@@ -24,7 +24,7 @@ Arbetet utförs av tre specialiserade roller styrda av orkestreraren (`.agents/s
    Om `.github/workflows/` existerar i repot MÅSTE samtliga workflow-filer uppfylla följande så att GitHub Actions kör med 0 fel och 0 varningar:
    - **Rätt domän:** Eventuella miljövariabler (t.ex. `COMPONENT:`) ska matcha projektets faktiska `<domain>`.
    - **Node.js 24+-kompatibla actions:** Använd aldrig utfasade Node 20-actions (använd minst `actions/checkout@v6` och `actions/setup-python@v6`).
-   - **HACS Action utan falska varningar:** Om `hacs/action` används ska `ignore: brands, categories` anges (så att HACS inte varnar för saknade brands eller `categories` som Hassfest förbjuder).
+   - **HACS Action utan falska varningar:** Om `hacs/action` används ska `ignore: brands integration_categories` anges (så att HACS inte varnar för saknade brands eller `categories` som Hassfest förbjuder).
    - **Ingen maskering av testfel:** Använd ALDRIG `continue-on-error: true` på teststeg och skriv ALDRIG `exit 0` direkt efter `pytest` i skriptblock om det kan dölja en felaktig exitkod.
    - **Kompatibilitet vid HA Dev/Nightly (`core.git@dev`):** Blanda ALDRIG `pytest-homeassistant-custom-component` (som är hårt låst till stabil HA-release och kraschar vid plugin-laddning mot `homeassistant@dev`) rakt av med `pip install git+https://github.com/home-assistant/core.git@dev`. Om ett jobb testar mot `core.git@dev` ska det antingen:
      a) klona `home-assistant/core.git` (`--depth 1 -b dev`), installera dess testberoenden och köra testerna med HA Cores egna `tests/conftest.py`-fixturer (utan `pytest-homeassistant-custom-component`), ELLER

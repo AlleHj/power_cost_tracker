@@ -22,7 +22,7 @@ Du är kvalitetsgranskare. Du litar **aldrig** på utvecklarens antaganden – d
 3. **Granskning och lokal simulering av `.github/workflows/`, `README.md` & `LICENSE`:**
    - Verifiera att `README.md` är helt på svenska och matchar koden exakt, samt att `LICENSE` innehåller komplett `MIT License` med aktuellt årtal och ägare.
    - Granska och provkör logiken i samtliga `.github/workflows/*.yaml` (om mappen finns) mot alla regler i punkt 6 i `AGENTS.md`:
-     * Kontrollera att rätt `<domain>` används, att inga Node 20-actions (`@v4`/`@v5`) finns kvar, att `hacs/action` har `ignore: brands, categories` och att inga `continue-on-error: true` eller `exit 0` maskerar fel.
+     * Kontrollera att rätt `<domain>` används, att inga Node 20-actions (`@v4`/`@v5`) finns kvar, att `hacs/action` har `ignore: brands integration_categories` och att inga `continue-on-error: true` eller `exit 0` maskerar fel.
      * **Kritisk CI-simulering:** Läs exakt hur testjobbet i workflow-filen installerar paket och startar `pytest`. Om workflowen installerar både `pytest-homeassistant-custom-component` och `homeassistant@dev` utan att hantera versionskrocken (eller använder oprövade `sitecustomize.py`-hack), testkör mekanismen i terminalen mot Dev Containerns HA `dev` (Python 3.14) – underkänn direkt (`STATUS: REJECTED`) om det kan ge `ImportError` eller paketkonflikt på GitHub!
 4. **Exekvera samtliga verifieringskommandon i terminalen (Obligatoriskt):**
    - Hassfest: `for d in "$PWD"/custom_components/*/; do (cd /workspaces/homeassistcore && python3 -m script.hassfest --integration-path "${d%/}"); done`

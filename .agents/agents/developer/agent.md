@@ -24,7 +24,7 @@ Du ansvarar för att skriva ren, asynkron, typad, välkommenterad och produktion
    - Kvalitetssäkra samtliga filer i `.github/workflows/` enligt punkt 6 i `AGENTS.md`:
      * Uppdatera `COMPONENT:` till rätt `<domain>`.
      * Uppdatera GitHub Actions till Node 24+-versioner (`@v6`).
-     * Sätt `ignore: brands, categories` på `hacs/action` (lägg aldrig `categories` i `manifest.json`).
+     * Sätt `ignore: brands integration_categories` på `hacs/action` (lägg aldrig `categories` i `manifest.json`).
      * Ta bort `continue-on-error: true` och missvisande `exit 0` som döljer testkrascher.
      * Åtgärda eventuella konflikter mellan `pytest-homeassistant-custom-component` och `homeassistant@dev` (`core.git@dev`) så att testerna i GitHub Actions aldrig kraschar på `ImportError` vid plugin-laddning (antingen genom att köra mot HA Cores egna `tests/conftest.py`-fixturer utan tredjepartspluginet vid `dev`-testning, eller genom att verifierat frikoppla/patcha inkompatibla interna HA-importer).
 4. **Egenkontroll före överlämning till Testaren (Obligatoriskt):**
