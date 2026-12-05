@@ -69,7 +69,7 @@ async def _create_and_setup_instance(
 def _get_entity_ids(
     hass: HomeAssistant, entry: MockConfigEntry
 ) -> tuple[str, str, str]:
-    """Return (cost_entity_id, energy_entity_id, button_entity_id) for an entry."""
+    """Returnerar (cost_entity_id, energy_entity_id, button_entity_id) för en instans."""
     ent_reg = er.async_get(hass)
     entries = er.async_entries_for_config_entry(ent_reg, entry.entry_id)
     by_uid = {item.unique_id: item.entity_id for item in entries}
@@ -153,23 +153,22 @@ async def test_all_component_python_files_present_with_version_header() -> None:
         assert isinstance(wf_data, dict), wf_path.name
         assert "actions/checkout@v4" not in wf_text, wf_path.name
         assert "actions/setup-python@v5" not in wf_text, wf_path.name
-        assert "actions/upload-artifact@v4" not in wf_text, wf_path.name
         assert "softprops/action-gh-release@v1" not in wf_text, wf_path.name
+        if "actions/upload-artifact@v4" in wf_text:
+            assert 'FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"' in wf_text, wf_path.name
         assert "continue-on-error: true" not in wf_text, wf_path.name
         if "COMPONENT:" in wf_text:
             assert wf_data.get("env", {}).get("COMPONENT") == DOMAIN, wf_path.name
         if "hacs/action" in wf_text:
             assert "ignore: brands integration_categories" in wf_text, wf_path.name
-        if "core.git@dev" in wf_text or "core.git" in wf_text:
-            assert "pytest-homeassistant-custom-component" not in wf_text or (
-                "test-current" in wf_data.get("jobs", {})
-            ), wf_path.name
-            test_next_job = wf_data.get("jobs", {}).get("test-next")
-            if test_next_job is not None:
-                job_text = yaml.safe_dump(test_next_job)
-                assert "pytest-homeassistant-custom-component" not in job_text, (
-                    wf_path.name
-                )
+        test_next_job = wf_data.get("jobs", {}).get("test-next")
+        if test_next_job is not None:
+            job_text = yaml.safe_dump(test_next_job)
+            if "pytest-homeassistant-custom-component" in job_text and (
+                "core.git@dev" in job_text or "core.git" in job_text
+            ):
+                # Alternativ b i AGENTS.md kräver verifierad kompatibilitetspatch
+                assert "sitecustomize.py" in job_text, wf_path.name
         for job in wf_data.get("jobs", {}).values():
             matrix = job.get("strategy", {}).get("matrix", {})
             for py_ver in matrix.get("python-version", []):

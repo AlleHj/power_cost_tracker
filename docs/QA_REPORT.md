@@ -1,19 +1,22 @@
 STATUS: APPROVED
 
-# Version: 2026-12-05 - Slutlig QA-, CI- och deprecation-revisionsrapport (Testare)
+# Version: 2026-12-05 - Slutlig QA-rapport för Task 7 (Startvärden i OptionsFlow)
 
 ## Sammanfattning
-Samtliga avvikelser som identifierades vid revisionen mot uppdaterade `AGENTS.md`, `SKILL.md` och `.agents/agents/` har åtgärdats av Utvecklaren och Testaren. Alla obligatoriska verifieringskommandon passerar nu med **0 fel** och **0 warnings**.
+De två nya inställningsfälten **Startvärde energi (kWh)** (`initial_energy_kwh`) och **Startvärde kostnad exkl. moms (SEK)** (`initial_cost_sek`) i `OptionsFlow` har implementerats och verifierats genom hela QA-kedjan. Samtliga krav (`AC-1`–`AC-16`) och verifieringskommandon passerar med **0 fel** och **0 warnings**.
 
-## Verifierade åtgärder
-1. **CI-matris och `hacs.json` (Utvecklaren):**
-   - `.github/workflows/ci.yaml`: Utgångna Python-versioner (`3.12` och `3.13`) har tagits bort ur `test-current`-matrisen så att enbart `python-version: ["3.14"]` körs.
-   - `hacs.json`: Uppdaterad med `"homeassistant": "2026.10.0"`.
-   - Samtliga 5 workflow-filer i `.github/workflows/` uppfyller Node 24-actions (`@v6`/`@v3`), `COMPONENT: power_cost_tracker`, `ignore: brands integration_categories` (mellanslagsseparerat utan kommatecken), ingen maskering av testfel (`continue-on-error: true` / `exit 0`) och ren `test-next` utan paketkrock mot `core.git@dev`.
-2. **Deprecation-skydd och `0 warnings` (Testaren):**
-   - `pytest.ini`: Konfigurerar `filterwarnings` med `error` för `DeprecationWarning` och `PendingDeprecationWarning` i `custom_components\..*` och `tests\..*`, samt ett smalt, riktat `ignore:`-filter för den externa HA Core-varningen `HomeAssistantApplication` i `homeassistant.components.http.server`.
-   - `tests/conftest.py`: Innehåller den automatiska fixturen `assert_no_ha_deprecation_logs` (`autouse=True`) som kontrollerar `caplog` efter varje test och fäller testet om Home Assistant loggat utfasningsvarningar kopplade till komponenten.
-   - `tests/test_services.py`: Utökad med kontroll av att inga utgångna Python-versioner (`3.12`/`3.13`) finns i `.github/workflows/` samt att `hacs.json` anger en `2026.*`-version.
+## Verifierade leveranser
+1. **`OptionsFlow` & Översättningar (`config_flow.py`, `const.py`, `strings.json`, `translations/*.json`):**
+   - Båda fälten använder `NumberSelector` (`BOX`, `step="any"`, `min=0.0`, enheterna `kWh` respektive `SEK`) och förifylls med `0.0` som standardvärde.
+   - Validering hanterar tomma strängar/kommatecken och stoppar negativa eller icke-numeriska värden med felnyckeln `invalid_initial_value`.
+2. **Addition efter påbörjad mätning, momsberäkning & omstart (`coordinator.py`, `__init__.py`):**
+   - När startvärden läggs in eller ändras efter att mätning redan påbörjats beräknar `apply_initial_values()` mellanskillnaden (`nytt - gammalt`) och adderar den direkt ovanpå pågående totaler utan att tappa pågående intervall.
+   - `PowerCostTrackerCostInclVatSensor` räknar automatiskt ut beloppet inklusive 25 % moms från den uppdaterade totalkostnaden exkl. moms (`* 1.25`).
+   - Vid efterföljande `OptionsFlow`-sparning utan ändrade startvärden eller vid omstart med `RestoreSensor` sker ingen dubbelräkning.
+3. **Nollställning (`async_reset()`):**
+   - Vid nollställning via nollställningsknappen eller tjänsten `power_cost_tracker.reset` nollställs samtliga tre sensorer (`cost`, `cost_incl_vat`, `energy`) samt både `initial_energy_kwh` och `initial_cost_sek` i koordinatorn och `entry.options` till `0.0`.
+4. **Svensk dokumentation & kodstandard:**
+   - `README.md` uppdaterad på svenska; alla moduler, klasser, metoder och funktioner har svenska docstrings och förklarande inline-kommentarer vid komplex logik.
 
 ## Resultat från obligatoriska verifieringskommandon
 - **Hassfest:** `Integrations: 1`, `Invalid integrations: 0`
@@ -22,10 +25,10 @@ Samtliga avvikelser som identifierades vid revisionen mot uppdaterade `AGENTS.md
 - **`ruff check .`:** `All checks passed!`
 - **`ruff format --check custom_components/ tests/`:** `14 files already formatted`
 - **`mypy custom_components/`:** `Success: no issues found in 6 source files`
-- **`pytest tests/ -v --cov=custom_components --cov-report=term-missing`:** **97 passed**, **0 warnings**, total kodtäckning **99 %**:
-  - `custom_components/power_cost_tracker/__init__.py`: 34 stmts, 0 miss (**100 %**)
+- **`pytest tests/ -v --cov=custom_components --cov-report=term-missing`:** **101 passed**, **0 warnings**, total kodtäckning **98 %**:
+  - `custom_components/power_cost_tracker/__init__.py`: 39 stmts, 0 miss (**100 %**)
   - `custom_components/power_cost_tracker/button.py`: 19 stmts, 0 miss (**100 %**)
-  - `custom_components/power_cost_tracker/config_flow.py`: 102 stmts, 0 miss (**100 %**)
-  - `custom_components/power_cost_tracker/const.py`: 26 stmts, 0 miss (**100 %**)
-  - `custom_components/power_cost_tracker/coordinator.py`: 204 stmts, 1 miss (**99 %**, rad 85)
-  - `custom_components/power_cost_tracker/sensor.py`: 111 stmts, 1 miss (**99 %**, rad 179)
+  - `custom_components/power_cost_tracker/config_flow.py`: 149 stmts, 5 miss (**97 %**)
+  - `custom_components/power_cost_tracker/const.py`: 32 stmts, 0 miss (**100 %**)
+  - `custom_components/power_cost_tracker/coordinator.py`: 304 stmts, 10 miss (**97 %**)
+  - `custom_components/power_cost_tracker/sensor.py`: 130 stmts, 1 miss (**99 %**)

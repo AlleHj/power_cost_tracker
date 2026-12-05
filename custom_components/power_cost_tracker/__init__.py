@@ -12,7 +12,7 @@ from homeassistant.helpers import service
 from homeassistant.helpers.typing import ConfigType
 
 from .const import DOMAIN, PLATFORMS, SERVICE_RESET
-from .coordinator import PowerCostTrackerCoordinator
+from .coordinator import PowerCostTrackerCoordinator, resolve_initial_values
 
 type PowerCostTrackerConfigEntry = ConfigEntry[PowerCostTrackerCoordinator]
 
@@ -25,10 +25,19 @@ async def _async_update_listener(
 ) -> None:
     """Laddar om konfigurationsposten när inställningarna i OptionsFlow har ändrats.
 
+    Adderar eventuella nya/justerade historiska startvärden på pågående mätning
+    före omladdning, men hoppar över omladdning om uppdateringen kom från nollställning.
+
     Parametrar:
         hass: Home Assistant-instansen.
         entry: Den uppdaterade konfigurationsposten.
     """
+    coordinator = entry.runtime_data
+    if coordinator.consume_suppress_reload():
+        return
+
+    new_initial_energy, new_initial_cost = resolve_initial_values(entry)
+    coordinator.apply_initial_values(new_initial_energy, new_initial_cost)
     await hass.config_entries.async_reload(entry.entry_id)
 
 

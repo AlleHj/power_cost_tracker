@@ -32,24 +32,32 @@
         "data": {
           "power_entity": "Power sensor",
           "price_entity": "Electricity price sensor",
-          "surcharge_entity": "Surcharge sensor (optional)"
+          "surcharge_entity": "Surcharge sensor (optional)",
+          "initial_energy_kwh": "Initial energy (kWh)",
+          "initial_cost_sek": "Initial cost excl. VAT (SEK)"
         },
         "data_description": {
           "power_entity": "Source entity reporting instantaneous power in W or kW.",
           "price_entity": "Source entity reporting current electricity price (e.g., SEK/kWh, kr/kWh, or öre/kWh).",
-          "surcharge_entity": "Optional entity for grid fee, tax, or surcharge per kWh. Leave empty to remove."
+          "surcharge_entity": "Optional entity for grid fee, tax, or surcharge per kWh. Leave empty to remove.",
+          "initial_energy_kwh": "Energy consumed before tracking started (added to the total and reset on Reset).",
+          "initial_cost_sek": "Electricity cost excluding VAT before tracking started (cost incl. VAT is calculated automatically; reset on Reset)."
         }
       }
     },
     "error": {
       "entity_not_found": "The selected entity could not be found.",
-      "invalid_entity_domain": "Only entities from the sensor or input_number domain are supported."
+      "invalid_entity_domain": "Only entities from the sensor or input_number domain are supported.",
+      "invalid_initial_value": "Enter a valid non-negative number."
     }
   },
   "entity": {
     "sensor": {
       "cost": {
         "name": "Cost"
+      },
+      "cost_incl_vat": {
+        "name": "Cost (incl. VAT)"
       },
       "energy": {
         "name": "Energy"

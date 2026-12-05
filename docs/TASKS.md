@@ -29,3 +29,17 @@ Detta dokument uppdateras initialt av `producer` och bockas av löpande av `buil
   - Skapa `custom_components/power_cost_tracker/services.yaml` för `power_cost_tracker.reset` med `target` för `device`, `entity` och `area`.
   - Slutför och verifiera mållogiken i `__init__.py` för `power_cost_tracker.reset` samt kontrollera HACS-kompatibilitet, versionsstämplar, `pytest`, `ruff check`, `ruff format --check` och `mypy`.
   - Täcker: `AC-11`, `AC-14`.
+
+- [x] **Task 6: Kostnadssensor inklusive 25 % moms (`cost_incl_vat`)**
+  - Lägg till `VAT_MULTIPLIER = 1.25` i `custom_components/power_cost_tracker/const.py` samt översättningsnyckeln `cost_incl_vat` i `strings.json` (`"Cost (incl. VAT)"`), `translations/en.json` (`"Cost (incl. VAT)"`) och `translations/sv.json` (`"Kostnad (inkl. moms)"`).
+  - Utöka `custom_components/power_cost_tracker/coordinator.py` med defensiva momsegenskaper/hjälpfunktioner (`total_cost_incl_vat_sek`, `total_price_incl_vat_sek_per_kwh`, `cost_rate_incl_vat_sek_per_hour`, spårning av `cost_restored`) utan att ändra befintliga egenskaper exklusive moms.
+  - Lägg till `PowerCostTrackerCostInclVatSensor` i `custom_components/power_cost_tracker/sensor.py` (`SensorDeviceClass.MONETARY`, `SensorStateClass.TOTAL`, `SEK`, precision `2`, `unique_id="{entry_id}_cost_incl_vat"`, `RestoreSensor` och synkroniserad nollställning) med svenska docstrings/kommentarer.
+  - Uppdatera `README.md` på svenska med den nya sensorn `sensor.<namn>_kostnad_inkl_moms`, uppdatera och utöka tester i `tests/` samt verifiera `hassfest`, `ruff`, `mypy` och `pytest` (0 fel, 0 warnings).
+  - Täcker: `AC-4`, `AC-8`, `AC-9`, `AC-10`, `AC-11`, `AC-13`, `AC-14`, `AC-15`.
+
+- [x] **Task 7: Historiska startvärden i `OptionsFlow` (`initial_energy_kwh`, `initial_cost_sek`)**
+  - Lägg till `CONF_INITIAL_ENERGY_KWH`, `CONF_INITIAL_COST_SEK` och `ERROR_INVALID_INITIAL_VALUE` i `const.py` samt motsvarande översättningar i `strings.json`, `translations/sv.json` och `translations/en.json`.
+  - Utöka `PowerCostTrackerOptionsFlow` i `config_flow.py` med `NumberSelector`-fält för startenergi (`kWh`) och startkostnad exkl. moms (`SEK`), validering samt förifyllning med `0.0` som standardvärde.
+  - Utöka `coordinator.py` och `__init__.py` med `resolve_initial_values`, `apply_initial_values` (adderar diffen ovanpå pågående mätning utan dubbelräkning vid omstart/omladdning) samt nollställning av startvärdesfälten i `entry.options` vid `async_reset()`.
+  - Uppdatera `README.md` på svenska, skriv/uppdatera heltäckande tester i `tests/` och verifiera `hassfest`, `ruff`, `mypy` och `pytest` (0 fel, 0 warnings).
+  - Täcker: `AC-3`, `AC-10`, `AC-11`, `AC-13`, `AC-14`, `AC-15`, `AC-16`.

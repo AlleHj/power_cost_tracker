@@ -12,11 +12,11 @@ Genom att kombinera en effektsensor med en dynamisk elprissensor (och eventuellt
 ## Funktioner
 
 - **Enkel installation i gränssnittet:** Konfigureras helt via Home Assistants UI (ingen YAML krävs). Skapa så många instanser du vill, t.ex. en för torktumlaren och en för billaddaren.
-- **Byt sensorer utan att tappa historik:** Via **Konfigurera** på en befintlig enhet kan du när som helst byta effekt-, elpris- eller påslagsentitet utan att nollställa räknarna.
+- **Byt sensorer eller lägg in historiska startvärden utan att tappa data:** Via **Konfigurera** på en befintlig enhet kan du när som helst byta effekt-, elpris- eller påslagsentitet samt fylla i **Startvärde energi (kWh)** och **Startvärde kostnad exkl. moms (SEK)** för förbrukning som skett innan mätningen började. Om du fyller i dessa fält efter att mätningen startat adderas värdena direkt ovanpå redan uppmätt energi och kostnad, och **Kostnad (inkl. moms)** räknas automatiskt om utifrån beloppet exkl. moms. Vid **Nollställ** nollställs även startvärdena till `0`.
 - **Automatisk enhetsomvandling:**
   - **Effekt:** Stödjer både `W` och `kW` (hämtat från `sensor` eller `input_number`).
   - **Elpris & påslag:** Stödjer både `SEK/kWh` (`kr/kWh`) och `öre/kWh` (t.ex. `sensor` eller `input_number`).
-- **Exakt beräkning med 60-sekunderspuls:** Beräknar energi och kostnad vid varje ändring av effekt eller pris samt var 60:e sekund när effekten inte är noll. Vid `0 W` pausas onödiga skrivningar för att skona databasen.
+- **Exakt beräkning med 60-sekunderspuls:** Beräknar energi, elkostnad exklusive moms och elkostnad inklusive 25 % moms vid varje ändring av effekt eller pris samt var 60:e sekund när effekten inte är noll. Vid `0 W` pausas onödiga skrivningar för att skona databasen.
 - **Stöd för negativa priser och solelexport:** Hanterar både negativa elpriser och negativ effekt utan konstgjorda spärrar.
 - **Säker vid omstart och avbrott:** Sparar exakta värden över omstarter (`RestoreSensor`) och pausar beräkningen säkert om en källsensor tillfälligt blir `unavailable` eller `unknown`.
 
@@ -24,13 +24,14 @@ Genom att kombinera en effektsensor med en dynamisk elprissensor (och eventuellt
 
 ## Skapade entiteter per enhet
 
-För varje instans skapas en enhet med tre entiteter:
+För varje instans skapas en enhet med fyra entiteter:
 
 | Entitet | Beskrivning | Enhet |
 | :--- | :--- | :--- |
-| `sensor.<namn>_kostnad` | Ackumulerad elkostnad sedan senaste nollställning (visas med 2 decimaler). Innehåller attributen `total_price_sek_per_kwh`, `cost_rate_sek_per_hour` och `last_reset`. | `SEK` |
+| `sensor.<namn>_kostnad` | Ackumulerad elkostnad exklusive moms sedan senaste nollställning (visas med 2 decimaler). Innehåller attributen `total_price_sek_per_kwh`, `cost_rate_sek_per_hour` och `last_reset`. | `SEK` |
+| `sensor.<namn>_kostnad_inkl_moms` | Ackumulerad elkostnad inklusive 25 % moms sedan senaste nollställning (visas med 2 decimaler). Innehåller momsjusterade attributen `total_price_sek_per_kwh`, `cost_rate_sek_per_hour` och `last_reset`. | `SEK` |
 | `sensor.<namn>_energi` | Ackumulerad energiförbrukning sedan senaste nollställning (visas med 3 decimaler). Innehåller attributen `power_kw` och `last_reset`. | `kWh` |
-| `button.<namn>_nollstall` | Tryckknapp som räknar klart fram till tryckögonblicket och sedan nollställer både kostnads- och energisensorn. | — |
+| `button.<namn>_nollstall` | Tryckknapp som räknar klart fram till tryckögonblicket och sedan nollställer samtliga tre sensorer. | — |
 
 ---
 

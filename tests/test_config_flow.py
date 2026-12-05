@@ -15,6 +15,8 @@ from homeassistant.data_entry_flow import FlowResultType, InvalidData
 from homeassistant.helpers import selector
 
 from custom_components.power_cost_tracker.const import (
+    CONF_INITIAL_COST_SEK,
+    CONF_INITIAL_ENERGY_KWH,
     CONF_NAME,
     CONF_POWER_ENTITY,
     CONF_PRICE_ENTITY,
@@ -22,6 +24,7 @@ from custom_components.power_cost_tracker.const import (
     DOMAIN,
     ERROR_ENTITY_NOT_FOUND,
     ERROR_INVALID_ENTITY_DOMAIN,
+    ERROR_INVALID_INITIAL_VALUE,
     ERROR_INVALID_NAME,
 )
 from tests.ha_compat import MockConfigEntry
@@ -351,6 +354,8 @@ async def test_options_flow_prefills_from_data_and_updates_entities(
         CONF_POWER_ENTITY: "sensor.dryer_power",
         CONF_PRICE_ENTITY: "sensor.nordpool_price",
         CONF_SURCHARGE_ENTITY: "sensor.grid_surcharge",
+        CONF_INITIAL_ENERGY_KWH: 0.0,
+        CONF_INITIAL_COST_SEK: 0.0,
     }
 
     result2 = await hass.config_entries.options.async_configure(
@@ -367,6 +372,8 @@ async def test_options_flow_prefills_from_data_and_updates_entities(
         CONF_POWER_ENTITY: "input_number.manual_power",
         CONF_PRICE_ENTITY: "input_number.fixed_price",
         CONF_SURCHARGE_ENTITY: "input_number.extra_surcharge",
+        CONF_INITIAL_ENERGY_KWH: 0.0,
+        CONF_INITIAL_COST_SEK: 0.0,
     }
 
 
@@ -374,7 +381,7 @@ async def test_options_flow_clear_surcharge_does_not_fallback_to_data(
     hass: HomeAssistant,
     enable_custom_integrations_for_test: None,
 ) -> None:
-    """Verify clearing surcharge_entity is persisted and not overwritten by data fallback."""
+    """Verifierar att rensad surcharge_entity sparas och inte faller tillbaka till data."""
     _register_default_entities(hass)
 
     entry = MockConfigEntry(
@@ -404,6 +411,8 @@ async def test_options_flow_clear_surcharge_does_not_fallback_to_data(
     assert entry.options == {
         CONF_POWER_ENTITY: "sensor.washer_power",
         CONF_PRICE_ENTITY: "sensor.nordpool_price",
+        CONF_INITIAL_ENERGY_KWH: 0.0,
+        CONF_INITIAL_COST_SEK: 0.0,
     }
     assert CONF_SURCHARGE_ENTITY not in entry.options
 
@@ -414,6 +423,8 @@ async def test_options_flow_clear_surcharge_does_not_fallback_to_data(
     assert suggested == {
         CONF_POWER_ENTITY: "sensor.washer_power",
         CONF_PRICE_ENTITY: "sensor.nordpool_price",
+        CONF_INITIAL_ENERGY_KWH: 0.0,
+        CONF_INITIAL_COST_SEK: 0.0,
     }
     assert CONF_SURCHARGE_ENTITY not in suggested
 
@@ -453,6 +464,8 @@ async def test_options_flow_validation_errors_and_suggested_preservation(
     assert _extract_suggested_values(missing["data_schema"]) == {
         CONF_POWER_ENTITY: "sensor.missing",
         CONF_PRICE_ENTITY: "sensor.nordpool_price",
+        CONF_INITIAL_ENERGY_KWH: 0.0,
+        CONF_INITIAL_COST_SEK: 0.0,
     }
 
     # invalid_entity_domain
@@ -504,6 +517,8 @@ async def test_options_flow_accepts_unavailable_entities(
     assert updated["data"] == {
         CONF_POWER_ENTITY: "sensor.new_power",
         CONF_PRICE_ENTITY: "sensor.nordpool_price",
+        CONF_INITIAL_ENERGY_KWH: 0.0,
+        CONF_INITIAL_COST_SEK: 0.0,
     }
 
 
@@ -511,7 +526,7 @@ async def test_options_flow_prefills_surcharge_from_existing_options(
     hass: HomeAssistant,
     enable_custom_integrations_for_test: None,
 ) -> None:
-    """Verify OptionsFlow prefers entry.options over entry.data when options exist."""
+    """Verifierar att OptionsFlow föredrar entry.options framför entry.data."""
     _register_default_entities(hass)
 
     entry = MockConfigEntry(
@@ -536,7 +551,79 @@ async def test_options_flow_prefills_surcharge_from_existing_options(
         CONF_POWER_ENTITY: "input_number.manual_power",
         CONF_PRICE_ENTITY: "input_number.fixed_price",
         CONF_SURCHARGE_ENTITY: "input_number.extra_surcharge",
+        CONF_INITIAL_ENERGY_KWH: 0.0,
+        CONF_INITIAL_COST_SEK: 0.0,
     }
+
+
+async def test_options_flow_initial_values_schema_validation_and_parsing(
+    hass: HomeAssistant,
+    enable_custom_integrations_for_test: None,
+) -> None:
+    """Verifierar AC-16: NumberSelector, validering och parsning av startvärden i OptionsFlow."""
+    _register_default_entities(hass)
+
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="Uteförbrukning",
+        data={
+            CONF_NAME: "Uteförbrukning",
+            CONF_POWER_ENTITY: "sensor.dryer_power",
+            CONF_PRICE_ENTITY: "sensor.nordpool_price",
+        },
+        options={},
+    )
+    entry.add_to_hass(hass)
+
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    schema_fields = {
+        str(marker.schema): validator
+        for marker, validator in result["data_schema"].schema.items()
+    }
+    assert isinstance(schema_fields[CONF_INITIAL_ENERGY_KWH], selector.NumberSelector)
+    assert isinstance(schema_fields[CONF_INITIAL_COST_SEK], selector.NumberSelector)
+    assert (
+        schema_fields[CONF_INITIAL_ENERGY_KWH].serialize()["selector"]["number"][
+            "unit_of_measurement"
+        ]
+        == "kWh"
+    )
+    assert (
+        schema_fields[CONF_INITIAL_COST_SEK].serialize()["selector"]["number"][
+            "unit_of_measurement"
+        ]
+        == "SEK"
+    )
+
+    # Negativa och icke-numeriska värden ger invalid_initial_value
+    invalid = await hass.config_entries.options.async_configure(
+        result["flow_id"],
+        user_input={
+            CONF_POWER_ENTITY: "sensor.dryer_power",
+            CONF_PRICE_ENTITY: "sensor.nordpool_price",
+            CONF_INITIAL_ENERGY_KWH: -5.0,
+            CONF_INITIAL_COST_SEK: "ej_siffra",
+        },
+    )
+    assert invalid["type"] is FlowResultType.FORM
+    assert invalid["errors"] == {
+        CONF_INITIAL_ENERGY_KWH: ERROR_INVALID_INITIAL_VALUE,
+        CONF_INITIAL_COST_SEK: ERROR_INVALID_INITIAL_VALUE,
+    }
+
+    # Giltiga decimaltal (inklusive kommatecken eller sträng) sparas som float
+    valid = await hass.config_entries.options.async_configure(
+        result["flow_id"],
+        user_input={
+            CONF_POWER_ENTITY: "sensor.dryer_power",
+            CONF_PRICE_ENTITY: "sensor.nordpool_price",
+            CONF_INITIAL_ENERGY_KWH: "125,5",
+            CONF_INITIAL_COST_SEK: 240.75,
+        },
+    )
+    assert valid["type"] is FlowResultType.CREATE_ENTRY
+    assert valid["data"][CONF_INITIAL_ENERGY_KWH] == pytest.approx(125.5)
+    assert valid["data"][CONF_INITIAL_COST_SEK] == pytest.approx(240.75)
 
 
 async def test_config_flow_rejects_malformed_entity_id_via_selector(

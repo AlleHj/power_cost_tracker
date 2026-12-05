@@ -113,7 +113,7 @@ async def async_setup_entry(
     entry: PowerCostTrackerConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
-    """Skapar och registrerar kostnads- och energisensorerna för en konfigurationspost.
+    """Skapar och registrerar kostnads-, moms- och energisensorerna för en konfigurationspost.
 
     Parametrar:
         hass: Home Assistant-instansen.
@@ -123,6 +123,7 @@ async def async_setup_entry(
     async_add_entities(
         [
             PowerCostTrackerCostSensor(entry),
+            PowerCostTrackerCostInclVatSensor(entry),
             PowerCostTrackerEnergySensor(entry),
         ]
     )
@@ -242,6 +243,54 @@ class PowerCostTrackerCostSensor(_PowerCostTrackerBaseSensor):
             else self._coordinator.total_cost_sek
         )
         self._coordinator.restore_cost(value, restored_reset)
+
+
+class PowerCostTrackerCostInclVatSensor(_PowerCostTrackerBaseSensor):
+    """Sensor som spårar ackumulerad elkostnad inklusive 25 % moms i SEK."""
+
+    _attr_translation_key = "cost_incl_vat"
+    _attr_device_class = SensorDeviceClass.MONETARY
+    _attr_native_unit_of_measurement = CURRENCY_SEK
+    _attr_suggested_display_precision = PRECISION_COST
+
+    def __init__(self, entry: PowerCostTrackerConfigEntry) -> None:
+        """Initierar kostnadssensorn inklusive 25 % moms.
+
+        Parametrar:
+            entry: Konfigurationsposten för den aktuella mätpunkten.
+        """
+        super().__init__(entry, "cost_incl_vat")
+
+    @property
+    def native_value(self) -> float | None:
+        """Returnerar ackumulerad kostnad inklusive 25 % moms i SEK med full precision."""
+        return self._coordinator.total_cost_incl_vat_sek
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Returnerar momsjusterat timpris, momsjusterad kostnadstakt och last_reset."""
+        return {
+            ATTR_TOTAL_PRICE_SEK_PER_KWH: self._coordinator.total_price_incl_vat_sek_per_kwh,
+            ATTR_COST_RATE_SEK_PER_HOUR: self._coordinator.cost_rate_incl_vat_sek_per_hour,
+            ATTR_LAST_RESET: self._coordinator.last_reset.isoformat(),
+        }
+
+    @callback
+    def _restore_coordinator_values(
+        self, restored_value: float | None, restored_reset: datetime | None
+    ) -> None:
+        """Återställer reservvärde för kostnad eller last_reset om bas-sensorn saknade cache.
+
+        Parametrar:
+            restored_value: Återställd kostnad inklusive moms i SEK, eller None.
+            restored_reset: Återställd tidpunkt för senaste nollställning, eller None.
+        """
+        # Anropa endast restore_cost_incl_vat med ett finit värde, eller skicka
+        # enbart restored_reset om endast tidsstämpeln återfanns.
+        if restored_value is not None:
+            self._coordinator.restore_cost_incl_vat(restored_value, restored_reset)
+        elif restored_reset is not None:
+            self._coordinator.restore_cost_incl_vat(math.nan, restored_reset)
 
 
 class PowerCostTrackerEnergySensor(_PowerCostTrackerBaseSensor):

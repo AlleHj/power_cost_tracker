@@ -92,15 +92,20 @@ def test_constants_match_spec() -> None:
     assert const.CONF_POWER_ENTITY == "power_entity"
     assert const.CONF_PRICE_ENTITY == "price_entity"
     assert const.CONF_SURCHARGE_ENTITY == "surcharge_entity"
+    assert const.CONF_INITIAL_ENERGY_KWH == "initial_energy_kwh"
+    assert const.CONF_INITIAL_COST_SEK == "initial_cost_sek"
 
     assert const.ALLOWED_ENTITY_DOMAINS == ["sensor", "input_number"]
     assert const.HEARTBEAT_INTERVAL_SECONDS == 60
+    assert const.VAT_MULTIPLIER == 1.25
     assert const.SERVICE_RESET == "reset"
 
     assert const.MANUFACTURER == "Power Cost Tracker"
     assert const.MODEL == "Virtual Energy & Cost Meter"
     assert const.CURRENCY_SEK == "SEK"
     assert const.DEFAULT_SURCHARGE_SEK_PER_KWH == 0.0
+    assert const.DEFAULT_INITIAL_ENERGY_KWH == 0.0
+    assert const.DEFAULT_INITIAL_COST_SEK == 0.0
     assert const.PRECISION_COST == 2
     assert const.PRECISION_ENERGY == 3
 
@@ -112,6 +117,7 @@ def test_constants_match_spec() -> None:
     assert const.ERROR_INVALID_NAME == "invalid_name"
     assert const.ERROR_ENTITY_NOT_FOUND == "entity_not_found"
     assert const.ERROR_INVALID_ENTITY_DOMAIN == "invalid_entity_domain"
+    assert const.ERROR_INVALID_INITIAL_VALUE == "invalid_initial_value"
 
 
 @pytest.mark.parametrize(
@@ -150,18 +156,23 @@ def test_translation_files_have_required_sections_and_non_empty_leaves(
         const.CONF_POWER_ENTITY,
         const.CONF_PRICE_ENTITY,
         const.CONF_SURCHARGE_ENTITY,
+        const.CONF_INITIAL_ENERGY_KWH,
+        const.CONF_INITIAL_COST_SEK,
     }
     assert set(init_step["data_description"].keys()) == {
         const.CONF_POWER_ENTITY,
         const.CONF_PRICE_ENTITY,
         const.CONF_SURCHARGE_ENTITY,
+        const.CONF_INITIAL_ENERGY_KWH,
+        const.CONF_INITIAL_COST_SEK,
     }
     assert set(data["options"]["error"].keys()) == {
         const.ERROR_ENTITY_NOT_FOUND,
         const.ERROR_INVALID_ENTITY_DOMAIN,
+        const.ERROR_INVALID_INITIAL_VALUE,
     }
 
-    assert set(data["entity"]["sensor"].keys()) == {"cost", "energy"}
+    assert set(data["entity"]["sensor"].keys()) == {"cost", "cost_incl_vat", "energy"}
     assert set(data["entity"]["button"].keys()) == {"reset"}
     assert set(data["services"].keys()) == {const.SERVICE_RESET}
     assert set(data["services"][const.SERVICE_RESET].keys()) == {"name", "description"}
@@ -187,16 +198,19 @@ def test_translation_key_parity_and_localized_entity_names() -> None:
     assert set(strings_leaves.keys()) == set(sv_leaves.keys())
     assert set(strings_leaves.keys()) == set(en_leaves.keys())
 
-    # Spec §4.1 localized entity names
+    # Spec §4.1 lokaliserade entitetsnamn
     assert sv["entity"]["sensor"]["cost"]["name"] == "Kostnad"
+    assert sv["entity"]["sensor"]["cost_incl_vat"]["name"] == "Kostnad (inkl. moms)"
     assert sv["entity"]["sensor"]["energy"]["name"] == "Energi"
     assert sv["entity"]["button"]["reset"]["name"] == "Nollställ"
 
     assert en["entity"]["sensor"]["cost"]["name"] == "Cost"
+    assert en["entity"]["sensor"]["cost_incl_vat"]["name"] == "Cost (incl. VAT)"
     assert en["entity"]["sensor"]["energy"]["name"] == "Energy"
     assert en["entity"]["button"]["reset"]["name"] == "Reset"
 
     assert strings["entity"]["sensor"]["cost"]["name"] == "Cost"
+    assert strings["entity"]["sensor"]["cost_incl_vat"]["name"] == "Cost (incl. VAT)"
     assert strings["entity"]["sensor"]["energy"]["name"] == "Energy"
     assert strings["entity"]["button"]["reset"]["name"] == "Reset"
 
