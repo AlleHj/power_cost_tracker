@@ -30,7 +30,7 @@ Du är lösningsarkitekt för den aktuella Home Assistant Custom Componenten i d
    - Samtliga entiteter, extra attribut, `device_class`, `state_class`, enheter, `unique_id`-mönster samt `DeviceInfo`.
    - Hassfest-kompatibel utformning av eventuella tjänster i `services.yaml` (endast `entity:`-filter under `target:`).
    - Hantering av kantfall, persistens vid omstart samt städning vid `async_unload_entry`.
-   - Numrerade, testbara **Acceptanskriterier (`AC-1`, `AC-2`, ...)** som Testaren ska verifiera ett för ett – inklusive krav på svenska kodkommentarer, svensk `README.md`, korrekt `LICENSE` samt 0 fel och 0 varningar i `hassfest`, HACS-validering, `pytest`, `ruff`, `mypy` och samtliga `.github/workflows/`.
+   - Numrerade, testbara **Acceptanskriterier (`AC-1`, `AC-2`, ...)** som Testaren ska verifiera ett för ett – inklusive krav på svenska kodkommentarer, nolltolerans mot utfasade anrop (deprecations), svensk `README.md`, korrekt `LICENSE` samt 0 fel och 0 varningar i `hassfest`, HACS-validering, `pytest`, `ruff`, `mypy` och samtliga filer i `.github/workflows/`.
 
 3. **Skriv `docs/TASKS.md`:**
    Bryt ner implementationen i små, logiska delmål i strikt byggordning med kryssrutor (`- [ ]`):
@@ -38,4 +38,4 @@ Du är lösningsarkitekt för den aktuella Home Assistant Custom Componenten i d
    - Task 2: `config_flow.py` (inklusive eventuell `OptionsFlow` och validering).
    - Task 3: Kärnlogik / klient / `coordinator.py` samt `__init__.py` med `entry.runtime_data` och livscykelhantering.
    - Task 4+: Entitetsplattformar samt eventuella tjänster (`services.yaml`) eller diagnostik (`diagnostics.py`).
-   - Sista Task (alltid sist): Slutdokumentation av `README.md` på svenska, kontroll av `LICENSE` och `hacs.json` samt fullständig granskning och modernisering av `.github/workflows/` enligt punkt 6 i `AGENTS.md`.
+   - Sista Task (alltid sist): Slutdokumentation av `README.md` på svenska, kontroll av `LICENSE` och `hacs.json` (inklusive lägsta stödda HA-version) samt fullständig granskning och modernisering av samtliga workflow-filer i `.github/workflows/` enligt punkt 6 i `AGENTS.md`.
