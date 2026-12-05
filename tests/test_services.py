@@ -159,7 +159,7 @@ async def test_all_component_python_files_present_with_version_header() -> None:
         if "COMPONENT:" in wf_text:
             assert wf_data.get("env", {}).get("COMPONENT") == DOMAIN, wf_path.name
         if "hacs/action" in wf_text:
-            assert "ignore: brands, categories" in wf_text, wf_path.name
+            assert "ignore: brands integration_categories" in wf_text, wf_path.name
         if "core.git@dev" in wf_text or "core.git" in wf_text:
             assert "pytest-homeassistant-custom-component" not in wf_text or (
                 "test-current" in wf_data.get("jobs", {})

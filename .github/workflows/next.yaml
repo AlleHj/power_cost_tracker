@@ -22,7 +22,7 @@ jobs:
         uses: hacs/action@main
         with:
           category: integration
-          ignore: brands, categories
+          ignore: brands integration_categories
 
   lint:
     name: Lint Code (Ruff)

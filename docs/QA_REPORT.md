@@ -7,12 +7,12 @@ Samtliga krav i `AGENTS.md`, `docs/SPEC.md` och `.agents/agents/tester/agent.md`
 
 ## Verifierade åtgärder och CI-simulering
 1. **GitHub Actions CI-hygien (`.github/workflows/`):**
-   - `ci.yaml` och `next.yaml` har uppdaterats med `ignore: brands, categories` för `hacs/action`, samtliga `continue-on-error: true` och maskerande `exit 0` efter `pytest` har tagits bort, och samtliga workflow-filer har `# Version: 2026-12-05 - ...` och Node 24-kompatibla actions (`@v6` / `action-gh-release@v3`).
+   - `ci.yaml` och `next.yaml` har uppdaterats med `ignore: brands integration_categories` (mellanslagsseparerat utan kommatecken) för `hacs/action`, samtliga `continue-on-error: true` och maskerande `exit 0` efter `pytest` har tagits bort, och samtliga workflow-filer har `# Version: 2026-12-05 - ...` och Node 24-kompatibla actions (`@v6` / `action-gh-release@v3`).
    - `test-next` i både `ci.yaml` och `next.yaml` klonar nu `home-assistant/core.git` (`--depth 1 --branch dev`) och installerar HA Core tillsammans med `packages/pytest-homeassistant` utan att blanda in `pytest-homeassistant-custom-component` eller `sitecustomize.py`-hack.
 2. **Testkompatibilitet mellan stabil CI och HA `dev` (`tests/`):**
    - Skapat `tests/ha_compat.py` som väljer `pytest_homeassistant_custom_component.common` (för `test-current` i CI) med fallback till `pytest_homeassistant.common` (för `test-next` / Dev Container).
    - Uppdaterat `pytest.ini` (`testpaths = tests`), `tests/__init__.py` och `tests/conftest.py` med svenska docstrings.
-   - Utökat `tests/test_services.py` med automatiserad kontroll av `hacs/action` (`ignore: brands, categories`), `COMPONENT: power_cost_tracker`, frånvaro av Node 20-actions, frånvaro av `continue-on-error: true`/`exit 0` samt att `test-next` inte blandar `pytest-homeassistant-custom-component` med `core.git@dev`.
+   - Utökat `tests/test_services.py` med automatiserad kontroll av `hacs/action` (`ignore: brands integration_categories`), `COMPONENT: power_cost_tracker`, frånvaro av Node 20-actions, frånvaro av `continue-on-error: true`/`exit 0` samt att `test-next` inte blandar `pytest-homeassistant-custom-component` med `core.git@dev`.
    - Lokal CI-simulering med exakt `test-next`-kommandot `pytest tests -p no:respx` mot Dev Containerns HA `dev`-miljö (Python 3.14) passerade med **97 passed**.
 
 ## Resultat från obligatoriska verifieringskommandon
