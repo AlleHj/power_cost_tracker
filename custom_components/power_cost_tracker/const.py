@@ -35,6 +35,7 @@ DEFAULT_INITIAL_COST_SEK: Final = 0.0
 
 PRECISION_COST: Final = 2
 PRECISION_ENERGY: Final = 3
+PRECISION_POWER: Final = 3
 
 ATTR_COST_RATE_SEK_PER_HOUR: Final = "cost_rate_sek_per_hour"
 ATTR_LAST_RESET: Final = "last_reset"

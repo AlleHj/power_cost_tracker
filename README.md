@@ -12,7 +12,7 @@ Genom att kombinera valfritt antal effektsensorer med en dynamisk elprissensor (
 ## Funktioner
 
 - **Enkel installation i gränssnittet:** Konfigureras helt via Home Assistants UI (ingen YAML krävs). Skapa så många instanser du vill, t.ex. en för torktumlaren, en för billaddaren eller en grupp som summerar flera faser/uttag.
-- **Lista med valfritt antal effektsensorer (`W` och `kW`):** Välj noll, en eller flera effektsensorer direkt i formuläret. Sensorer med `W` och `kW` kan blandas i samma lista – varje sensor räknas om automatiskt och summeras. Via **Konfigurera** ser du alltid din befintliga lista och kan lägga till nya sensorer, ta bort enskilda sensorer eller rensa listan helt (tom lista räknas som `0 W`).
+- **Lista med valfritt antal effektsensorer (`W` och `kW`):** Välj noll, en eller flera effektsensorer direkt i formuläret. Sensorer med `W` och `kW` kan blandas i samma lista – varje sensor räknas om automatiskt och summeras till en gemensam **Total effekt**-sensor i `kW` som också driver energi- och kostnadsberäkningen. Via **Konfigurera** ser du alltid din befintliga lista och kan lägga till nya sensorer, ta bort enskilda sensorer eller rensa listan helt (tom lista räknas som `0 W` / `0.0 kW`).
 - **Byt sensorer eller lägg in historiska startvärden utan att tappa data:** Via **Konfigurera** på en befintlig enhet kan du när som helst uppdatera effektsensorer, elpris eller påslagsentitet samt fylla i **Startvärde energi (kWh)** och **Startvärde kostnad exkl. moms (SEK)** för förbrukning som skett innan mätningen började. Om du fyller i dessa fält efter att mätningen startat adderas värdena direkt ovanpå redan uppmätt energi och kostnad, och **Kostnad (inkl. moms)** räknas automatiskt om utifrån beloppet exkl. moms. Vid **Nollställ** nollställs även startvärdena till `0`.
 - **Automatisk enhetsomvandling:**
   - **Effekt:** Stödjer blandade `W`- och `kW`-sensorer (`sensor` med enhetsklass *power*).
@@ -25,14 +25,15 @@ Genom att kombinera valfritt antal effektsensorer med en dynamisk elprissensor (
 
 ## Skapade entiteter per enhet
 
-För varje instans skapas en enhet med fyra entiteter:
+För varje instans skapas en enhet med fem entiteter:
 
 | Entitet | Beskrivning | Enhet |
 | :--- | :--- | :--- |
 | `sensor.<namn>_kostnad` | Ackumulerad elkostnad exklusive moms sedan senaste nollställning (visas med 2 decimaler). Innehåller attributen `total_price_sek_per_kwh`, `cost_rate_sek_per_hour` och `last_reset`. | `SEK` |
 | `sensor.<namn>_kostnad_inkl_moms` | Ackumulerad elkostnad inklusive 25 % moms sedan senaste nollställning (visas med 2 decimaler). Innehåller momsjusterade attributen `total_price_sek_per_kwh`, `cost_rate_sek_per_hour` och `last_reset`. | `SEK` |
 | `sensor.<namn>_energi` | Ackumulerad energiförbrukning sedan senaste nollställning (visas med 3 decimaler). Innehåller attributen `power_kw` och `last_reset`. | `kWh` |
-| `button.<namn>_nollstall` | Tryckknapp som räknar klart fram till tryckögonblicket och sedan nollställer samtliga tre sensorer. | — |
+| `sensor.<namn>_total_effekt` | Aktuell summerad totaleffekt från alla valda och giltiga effektsensorer i listan (W räknas om till kW automatiskt; visas med 3 decimaler). | `kW` |
+| `button.<namn>_nollstall` | Tryckknapp som räknar klart fram till tryckögonblicket och sedan nollställer samtliga tre ackumulerande sensorer. | — |
 
 ---
 

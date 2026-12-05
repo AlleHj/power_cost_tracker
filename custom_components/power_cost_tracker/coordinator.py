@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import logging
 import math
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
@@ -229,6 +229,45 @@ def _normalize_power_to_w(state: State | None, entity_id: str) -> float | None:
     return None
 
 
+def calculate_total_power_kw(
+    hass: HomeAssistant, power_entities: Sequence[str]
+) -> float | None:
+    """Summerar normaliserad effekt i kW från alla giltiga valda effektsensorer.
+
+    Tom lista returnerar 0.0 kW. Enskilda sensorer som saknas, är unavailable,
+    unknown, icke-numeriska eller har okänd enhet hoppas över utan att påverka
+    övriga giltiga sensorer. Sensorer i W och kW summeras först i W och
+    konverteras sedan gemensamt till kW med full flyttalsprecision.
+
+    Parametrar:
+        hass: Home Assistant-instansen.
+        power_entities: Sekvens av entitets-ID:n för valda effektsensorer.
+
+    Returvärde:
+        Normaliserad effektsumma i kW, eller None om minst en sensor är vald
+        men samtliga saknar giltigt värde.
+    """
+    if not power_entities:
+        return 0.0
+
+    total_watts = 0.0
+    valid_power_sensors = 0
+    for entity_id in power_entities:
+        watts = _normalize_power_to_w(
+            hass.states.get(entity_id),
+            entity_id,
+        )
+        if watts is not None:
+            total_watts += watts
+            valid_power_sensors += 1
+
+    if valid_power_sensors == 0 or not math.isfinite(total_watts):
+        return None
+
+    normalized_kw = total_watts / 1000.0
+    return 0.0 if normalized_kw == 0.0 else normalized_kw
+
+
 def _normalize_price_to_sek_per_kwh(state: State | None) -> float | None:
     """Läser av och normaliserar en pris- eller påslagsentitet till SEK/kWh.
 
@@ -293,6 +332,7 @@ class PowerCostTrackerCoordinator:
         ) = resolve_source_entities(entry)
 
         self.initial_energy_kwh, self.initial_cost_sek = resolve_initial_values(entry)
+        self._total_power_kw: float | None = None
         self.last_valid_power_kw: float | None = None
         self.last_valid_total_price: float | None = None
         self.last_update: datetime | None = None
@@ -308,8 +348,13 @@ class PowerCostTrackerCoordinator:
         self._suppress_next_reload: bool = False
 
     @property
+    def total_power_kw(self) -> float | None:
+        """Returnerar aktuell summerad totaleffekt i kW från valda effektsensorer."""
+        return self._total_power_kw
+
+    @property
     def power_kw(self) -> float | None:
-        """Returnerar aktuell normaliserad effekt i kW, eller None vid paus."""
+        """Returnerar aktuell normaliserad effekt i kW för aktiv integrering, eller None vid paus."""
         return self.last_valid_power_kw
 
     @property
@@ -497,43 +542,24 @@ class PowerCostTrackerCoordinator:
             now: Valfri referenstidpunkt (används främst i tester), annars UTC nu.
         """
         current_time = dt_util.as_utc(now) if now is not None else dt_util.utcnow()
-        power_kw, total_price = self._read_sources()
+        power_kw, total_price, raw_total_power_kw = self._read_sources()
+        self._total_power_kw = raw_total_power_kw
         self.last_valid_power_kw = power_kw
         self.last_valid_total_price = total_price
         self.last_update = current_time
         self._notify_listeners()
 
     @callback
-    def _read_sources(self) -> tuple[float | None, float | None]:
+    def _read_sources(self) -> tuple[float | None, float | None, float | None]:
         """Läser, konverterar och summerar effektsensorer samt elpris och påslag.
 
-        Tom effektsensorlista ger 0.0 kW. Vid flera effektsensorer summeras alla
-        giltiga värden i W (oavsett om de rapporteras i W eller kW) så att enskilda
-        otillgängliga eller ogiltiga sensorer inte slår ut övriga. Om inga giltiga
-        effektvärden finns när minst en sensor är konfigurerad pausas integreringen.
+        Använder calculate_total_power_kw() så att totaleffektsensorn i kW och
+        kostnads-/energiberäkningen alltid utgår från samma normaliserade effektsumma.
 
         Returvärde:
-            En tupel med (power_kw, total_price_sek_per_kwh) eller (None, None).
+            En tupel med (integration_power_kw, integration_total_price, raw_total_power_kw).
         """
-        if not self.power_entities:
-            power_kw: float | None = 0.0
-        else:
-            total_watts = 0.0
-            valid_power_sensors = 0
-            for entity_id in self.power_entities:
-                watts = _normalize_power_to_w(
-                    self.hass.states.get(entity_id),
-                    entity_id,
-                )
-                if watts is not None:
-                    total_watts += watts
-                    valid_power_sensors += 1
-
-            if valid_power_sensors == 0 or not math.isfinite(total_watts):
-                power_kw = None
-            else:
-                normalized_kw = total_watts / 1000.0
-                power_kw = 0.0 if normalized_kw == 0.0 else normalized_kw
+        raw_total_power_kw = calculate_total_power_kw(self.hass, self.power_entities)
 
         price_sek = _normalize_price_to_sek_per_kwh(
             self.hass.states.get(self.price_entity)
@@ -545,13 +571,17 @@ class PowerCostTrackerCoordinator:
         else:
             surcharge_sek = DEFAULT_SURCHARGE_SEK_PER_KWH
 
-        if power_kw is None or price_sek is None or surcharge_sek is None:
-            return None, None
+        if raw_total_power_kw is None or price_sek is None or surcharge_sek is None:
+            return None, None, raw_total_power_kw
 
         total_price = price_sek + surcharge_sek
         if not math.isfinite(total_price):
-            return None, None
-        return power_kw, (0.0 if total_price == 0.0 else total_price)
+            return None, None, raw_total_power_kw
+        return (
+            raw_total_power_kw,
+            (0.0 if total_price == 0.0 else total_price),
+            raw_total_power_kw,
+        )
 
     @callback
     def _integrate_until(self, current_time: datetime) -> None:
@@ -593,16 +623,18 @@ class PowerCostTrackerCoordinator:
 
         prev_power_kw = self.last_valid_power_kw
         prev_total_price = self.last_valid_total_price
-        new_power_kw, new_total_price = self._read_sources()
+        prev_total_power_kw = self._total_power_kw
+        new_power_kw, new_total_price, new_total_power_kw = self._read_sources()
+        self._total_power_kw = new_total_power_kw
         self.last_update = current_time
 
         if new_power_kw is None or new_total_price is None:
-            # Pausa integreringen vid avbrott, men notifiera en gång vid övergång till paus
-            # så att effekt- och kostnadstaktsattributen uppdateras till None.
+            # Pausa integreringen vid avbrott, men notifiera vid övergång till paus
+            # eller när totaleffekten i kW ändras medan pris/påslag är ogiltigt.
             was_valid = prev_power_kw is not None or prev_total_price is not None
             self.last_valid_power_kw = None
             self.last_valid_total_price = None
-            if was_valid:
+            if was_valid or new_total_power_kw != prev_total_power_kw:
                 self._notify_listeners()
             return
 
@@ -646,7 +678,8 @@ class PowerCostTrackerCoordinator:
         # Integrera eventuellt återstående delintervall fram till exakt nollställningsögonblick.
         self._integrate_until(now)
 
-        new_power_kw, new_total_price = self._read_sources()
+        new_power_kw, new_total_price, raw_total_power_kw = self._read_sources()
+        self._total_power_kw = raw_total_power_kw
         self.last_valid_power_kw = new_power_kw
         self.last_valid_total_price = new_total_price
         self.total_energy_kwh = 0.0

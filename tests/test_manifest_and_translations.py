@@ -108,6 +108,7 @@ def test_constants_match_spec() -> None:
     assert const.DEFAULT_INITIAL_COST_SEK == 0.0
     assert const.PRECISION_COST == 2
     assert const.PRECISION_ENERGY == 3
+    assert const.PRECISION_POWER == 3
 
     assert const.ATTR_COST_RATE_SEK_PER_HOUR == "cost_rate_sek_per_hour"
     assert const.ATTR_LAST_RESET == "last_reset"
@@ -172,7 +173,12 @@ def test_translation_files_have_required_sections_and_non_empty_leaves(
         const.ERROR_INVALID_INITIAL_VALUE,
     }
 
-    assert set(data["entity"]["sensor"].keys()) == {"cost", "cost_incl_vat", "energy"}
+    assert set(data["entity"]["sensor"].keys()) == {
+        "cost",
+        "cost_incl_vat",
+        "energy",
+        "total_power",
+    }
     assert set(data["entity"]["button"].keys()) == {"reset"}
     assert set(data["services"].keys()) == {const.SERVICE_RESET}
     assert set(data["services"][const.SERVICE_RESET].keys()) == {"name", "description"}
@@ -202,16 +208,19 @@ def test_translation_key_parity_and_localized_entity_names() -> None:
     assert sv["entity"]["sensor"]["cost"]["name"] == "Kostnad"
     assert sv["entity"]["sensor"]["cost_incl_vat"]["name"] == "Kostnad (inkl. moms)"
     assert sv["entity"]["sensor"]["energy"]["name"] == "Energi"
+    assert sv["entity"]["sensor"]["total_power"]["name"] == "Total effekt"
     assert sv["entity"]["button"]["reset"]["name"] == "Nollställ"
 
     assert en["entity"]["sensor"]["cost"]["name"] == "Cost"
     assert en["entity"]["sensor"]["cost_incl_vat"]["name"] == "Cost (incl. VAT)"
     assert en["entity"]["sensor"]["energy"]["name"] == "Energy"
+    assert en["entity"]["sensor"]["total_power"]["name"] == "Total power"
     assert en["entity"]["button"]["reset"]["name"] == "Reset"
 
     assert strings["entity"]["sensor"]["cost"]["name"] == "Cost"
     assert strings["entity"]["sensor"]["cost_incl_vat"]["name"] == "Cost (incl. VAT)"
     assert strings["entity"]["sensor"]["energy"]["name"] == "Energy"
+    assert strings["entity"]["sensor"]["total_power"]["name"] == "Total power"
     assert strings["entity"]["button"]["reset"]["name"] == "Reset"
 
     # Ensure Swedish translation is genuinely localized vs English
