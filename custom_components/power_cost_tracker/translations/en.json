@@ -61,6 +61,9 @@
       },
       "energy": {
         "name": "Energy"
+      },
+      "total_power": {
+        "name": "Total power"
       }
     },
     "button": {

@@ -11,10 +11,16 @@ from typing import TYPE_CHECKING, Any
 from homeassistant.components.sensor import (
     RestoreSensor,
     SensorDeviceClass,
+    SensorEntity,
     SensorExtraStoredData,
     SensorStateClass,
 )
-from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN, UnitOfEnergy
+from homeassistant.const import (
+    STATE_UNAVAILABLE,
+    STATE_UNKNOWN,
+    UnitOfEnergy,
+    UnitOfPower,
+)
 from homeassistant.core import HomeAssistant, State, callback
 from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
@@ -31,6 +37,7 @@ from .const import (
     MODEL,
     PRECISION_COST,
     PRECISION_ENERGY,
+    PRECISION_POWER,
 )
 
 if TYPE_CHECKING:
@@ -113,7 +120,7 @@ async def async_setup_entry(
     entry: PowerCostTrackerConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
-    """Skapar och registrerar kostnads-, moms- och energisensorerna för en konfigurationspost.
+    """Skapar och registrerar kostnads-, moms-, energi- och effektsensorerna för en konfigurationspost.
 
     Parametrar:
         hass: Home Assistant-instansen.
@@ -125,16 +132,16 @@ async def async_setup_entry(
             PowerCostTrackerCostSensor(entry),
             PowerCostTrackerCostInclVatSensor(entry),
             PowerCostTrackerEnergySensor(entry),
+            PowerCostTrackerPowerSensor(entry),
         ]
     )
 
 
-class _PowerCostTrackerBaseSensor(RestoreSensor):
-    """Gemensam basklass för kostnads- och energisensorerna med RestoreSensor-stöd."""
+class _PowerCostTrackerSensorBase(SensorEntity):
+    """Gemensam grundklass för sensorer med delad DeviceInfo och koordinatorlyssnare."""
 
     _attr_has_entity_name = True
     _attr_should_poll = False
-    _attr_state_class = SensorStateClass.TOTAL
 
     def __init__(
         self,
@@ -145,7 +152,7 @@ class _PowerCostTrackerBaseSensor(RestoreSensor):
 
         Parametrar:
             entry: Konfigurationsposten för den aktuella mätpunkten.
-            unique_id_suffix: Unikt suffix ('cost' eller 'energy') för entitetens unique_id.
+            unique_id_suffix: Unikt suffix för entitetens unique_id.
         """
         self._coordinator: PowerCostTrackerCoordinator = entry.runtime_data
         self._attr_unique_id = f"{entry.entry_id}_{unique_id_suffix}"
@@ -157,15 +164,28 @@ class _PowerCostTrackerBaseSensor(RestoreSensor):
             entry_type=DeviceEntryType.SERVICE,
         )
 
-    @property
-    def last_reset(self) -> datetime:
-        """Returnerar UTC-tidsstämpeln för senaste nollställning av räknaren."""
-        return self._coordinator.last_reset
-
     @callback
     def _handle_coordinator_update(self) -> None:
         """Skriver uppdaterat sensortillstånd till Home Assistant när koordinatorn notifierar."""
         self.async_write_ha_state()
+
+    @callback
+    def _subscribe_to_coordinator(self) -> None:
+        """Registrerar lyssnare på koordinatorn med automatisk städning vid borttagning."""
+        self.async_on_remove(
+            self._coordinator.async_add_listener(self._handle_coordinator_update)
+        )
+
+
+class _PowerCostTrackerBaseSensor(_PowerCostTrackerSensorBase, RestoreSensor):
+    """Gemensam basklass för ackumulerande kostnads- och energisensorer med RestoreSensor-stöd."""
+
+    _attr_state_class = SensorStateClass.TOTAL
+
+    @property
+    def last_reset(self) -> datetime:
+        """Returnerar UTC-tidsstämpeln för senaste nollställning av räknaren."""
+        return self._coordinator.last_reset
 
     @callback
     def _restore_coordinator_values(
@@ -191,10 +211,7 @@ class _PowerCostTrackerBaseSensor(RestoreSensor):
         if restored_value is not None or restored_reset is not None:
             self._restore_coordinator_values(restored_value, restored_reset)
 
-        # Registrera lyssnaren med async_on_remove så att den städas bort vid borttagning.
-        self.async_on_remove(
-            self._coordinator.async_add_listener(self._handle_coordinator_update)
-        )
+        self._subscribe_to_coordinator()
 
 
 class PowerCostTrackerCostSensor(_PowerCostTrackerBaseSensor):
@@ -338,3 +355,31 @@ class PowerCostTrackerEnergySensor(_PowerCostTrackerBaseSensor):
             else self._coordinator.total_energy_kwh
         )
         self._coordinator.restore_energy(value, restored_reset)
+
+
+class PowerCostTrackerPowerSensor(_PowerCostTrackerSensorBase):
+    """Sensor som visar aktuell summerad totaleffekt i kW från valda effektsensorer."""
+
+    _attr_translation_key = "total_power"
+    _attr_device_class = SensorDeviceClass.POWER
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_native_unit_of_measurement = UnitOfPower.KILO_WATT
+    _attr_suggested_display_precision = PRECISION_POWER
+
+    def __init__(self, entry: PowerCostTrackerConfigEntry) -> None:
+        """Initierar sensorn för summerad totaleffekt i kW.
+
+        Parametrar:
+            entry: Konfigurationsposten för den aktuella mätpunkten.
+        """
+        super().__init__(entry, "total_power")
+
+    @property
+    def native_value(self) -> float | None:
+        """Returnerar aktuell summerad totaleffekt i kW, eller None om alla källor är ogiltiga."""
+        return self._coordinator.total_power_kw
+
+    async def async_added_to_hass(self) -> None:
+        """Prenumererar på koordinatorns uppdateringar när sensorn läggs till i HA."""
+        await super().async_added_to_hass()
+        self._subscribe_to_coordinator()

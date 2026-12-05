@@ -25,6 +25,7 @@ from homeassistant.const import (
     STATE_UNAVAILABLE,
     STATE_UNKNOWN,
     UnitOfEnergy,
+    UnitOfPower,
 )
 from homeassistant.core import HomeAssistant, State
 from homeassistant.helpers import device_registry as dr
@@ -49,6 +50,7 @@ from custom_components.power_cost_tracker.const import (
     MODEL,
     PRECISION_COST,
     PRECISION_ENERGY,
+    PRECISION_POWER,
     SERVICE_RESET,
     VAT_MULTIPLIER,
 )
@@ -57,6 +59,7 @@ from custom_components.power_cost_tracker.sensor import (
     PowerCostTrackerCostInclVatSensor,
     PowerCostTrackerCostSensor,
     PowerCostTrackerEnergySensor,
+    PowerCostTrackerPowerSensor,
     _parse_restored_float,
     _parse_restored_last_reset,
 )
@@ -114,8 +117,14 @@ async def _setup_entry(hass: HomeAssistant, entry: MockConfigEntry) -> None:
 
 def _get_entry_entities(
     hass: HomeAssistant, entry: MockConfigEntry
-) -> tuple[er.RegistryEntry, er.RegistryEntry, er.RegistryEntry, er.RegistryEntry]:
-    """Returnerar (cost_entry, cost_incl_vat_entry, energy_entry, button_entry)."""
+) -> tuple[
+    er.RegistryEntry,
+    er.RegistryEntry,
+    er.RegistryEntry,
+    er.RegistryEntry,
+    er.RegistryEntry,
+]:
+    """Returnerar (cost_entry, cost_incl_vat_entry, energy_entry, power_entry, button_entry)."""
     ent_reg = er.async_get(hass)
     entries = er.async_entries_for_config_entry(ent_reg, entry.entry_id)
     by_unique_id = {item.unique_id: item for item in entries}
@@ -123,6 +132,7 @@ def _get_entry_entities(
         by_unique_id[f"{entry.entry_id}_cost"],
         by_unique_id[f"{entry.entry_id}_cost_incl_vat"],
         by_unique_id[f"{entry.entry_id}_energy"],
+        by_unique_id[f"{entry.entry_id}_total_power"],
         by_unique_id[f"{entry.entry_id}_reset"],
     )
 
@@ -131,7 +141,7 @@ async def test_device_and_entities_metadata_matches_spec(
     hass: HomeAssistant,
     enable_custom_integrations_for_test: None,
 ) -> None:
-    """Verifierar AC-4 och AC-15: DeviceInfo och exakt 4 entiteter med metadata och precision."""
+    """Verifierar AC-4, AC-15 och AC-17: DeviceInfo och exakt 5 entiteter med metadata och precision."""
     _set_default_sources(hass)
     entry = _create_entry()
     await _setup_entry(hass, entry)
@@ -149,9 +159,11 @@ async def test_device_and_entities_metadata_matches_spec(
     assert device.entry_type is DeviceEntryType.SERVICE
 
     entries = er.async_entries_for_config_entry(ent_reg, entry.entry_id)
-    assert len(entries) == 4
+    assert len(entries) == 5
 
-    cost_reg, cost_vat_reg, energy_reg, button_reg = _get_entry_entities(hass, entry)
+    cost_reg, cost_vat_reg, energy_reg, power_reg, button_reg = _get_entry_entities(
+        hass, entry
+    )
     assert cost_reg.domain == SENSOR_DOMAIN
     assert cost_reg.device_id == device.id
     assert cost_reg.translation_key == "cost"
@@ -182,6 +194,16 @@ async def test_device_and_entities_metadata_matches_spec(
         == PRECISION_ENERGY
     )
 
+    assert power_reg.domain == SENSOR_DOMAIN
+    assert power_reg.device_id == device.id
+    assert power_reg.translation_key == "total_power"
+    assert power_reg.original_device_class == SensorDeviceClass.POWER
+    assert power_reg.unit_of_measurement == UnitOfPower.KILO_WATT
+    assert (
+        power_reg.options.get(SENSOR_DOMAIN, {}).get("suggested_display_precision")
+        == PRECISION_POWER
+    )
+
     assert button_reg.domain == BUTTON_DOMAIN
     assert button_reg.device_id == device.id
     assert button_reg.translation_key == "reset"
@@ -190,18 +212,23 @@ async def test_device_and_entities_metadata_matches_spec(
     cost_state = hass.states.get(cost_reg.entity_id)
     cost_vat_state = hass.states.get(cost_vat_reg.entity_id)
     energy_state = hass.states.get(energy_reg.entity_id)
+    power_state = hass.states.get(power_reg.entity_id)
     button_state = hass.states.get(button_reg.entity_id)
     assert cost_state is not None
     assert cost_vat_state is not None
     assert energy_state is not None
+    assert power_state is not None
     assert button_state is not None
 
     assert cost_state.attributes["state_class"] == SensorStateClass.TOTAL
     assert cost_vat_state.attributes["state_class"] == SensorStateClass.TOTAL
     assert energy_state.attributes["state_class"] == SensorStateClass.TOTAL
+    assert power_state.attributes["state_class"] == SensorStateClass.MEASUREMENT
+    assert float(power_state.state) == pytest.approx(1.5)
     assert cost_state.attributes["friendly_name"] == "Torktumlare Cost"
     assert cost_vat_state.attributes["friendly_name"] == "Torktumlare Cost (incl. VAT)"
     assert energy_state.attributes["friendly_name"] == "Torktumlare Energy"
+    assert power_state.attributes["friendly_name"] == "Torktumlare Total power"
     assert button_state.attributes["friendly_name"] == "Torktumlare Reset"
 
     sensor_comp = hass.data["entity_components"][SENSOR_DOMAIN]
@@ -209,13 +236,16 @@ async def test_device_and_entities_metadata_matches_spec(
     cost_entity = sensor_comp.get_entity(cost_reg.entity_id)
     cost_vat_entity = sensor_comp.get_entity(cost_vat_reg.entity_id)
     energy_entity = sensor_comp.get_entity(energy_reg.entity_id)
+    power_entity = sensor_comp.get_entity(power_reg.entity_id)
     reset_entity = button_comp.get_entity(button_reg.entity_id)
     assert isinstance(cost_entity, PowerCostTrackerCostSensor)
     assert isinstance(cost_vat_entity, PowerCostTrackerCostInclVatSensor)
     assert isinstance(energy_entity, PowerCostTrackerEnergySensor)
+    assert isinstance(power_entity, PowerCostTrackerPowerSensor)
     assert cost_entity.has_entity_name is True
     assert cost_vat_entity.has_entity_name is True
     assert energy_entity.has_entity_name is True
+    assert power_entity.has_entity_name is True
     assert reset_entity.has_entity_name is True
 
 
@@ -230,7 +260,7 @@ async def test_sensor_precision_attributes_and_unavailable_sources(
     entry = _create_entry(with_surcharge=False)
     await _setup_entry(hass, entry)
 
-    cost_reg, cost_vat_reg, energy_reg, _ = _get_entry_entities(hass, entry)
+    cost_reg, cost_vat_reg, energy_reg, _, _ = _get_entry_entities(hass, entry)
     sensor_comp = hass.data["entity_components"][SENSOR_DOMAIN]
     cost_entity = sensor_comp.get_entity(cost_reg.entity_id)
     cost_vat_entity = sensor_comp.get_entity(cost_vat_reg.entity_id)
@@ -323,7 +353,7 @@ async def test_reset_button_press_finalizes_interval_and_resets_both_sensors(
     entry = _create_entry()
     await _setup_entry(hass, entry)
 
-    cost_reg, cost_vat_reg, energy_reg, button_reg = _get_entry_entities(hass, entry)
+    cost_reg, cost_vat_reg, energy_reg, _, button_reg = _get_entry_entities(hass, entry)
     sensor_comp = hass.data["entity_components"][SENSOR_DOMAIN]
     cost_entity = sensor_comp.get_entity(cost_reg.entity_id)
     cost_vat_entity = sensor_comp.get_entity(cost_vat_reg.entity_id)
@@ -497,7 +527,7 @@ async def test_options_flow_reload_preserves_accumulated_values_and_last_reset(
     entry = _create_entry()
     await _setup_entry(hass, entry)
 
-    cost_reg, cost_vat_reg, energy_reg, _ = _get_entry_entities(hass, entry)
+    cost_reg, cost_vat_reg, energy_reg, _, _ = _get_entry_entities(hass, entry)
 
     # Ackumulera 30 minuter vid 2.0 kW, 2.00 SEK/kWh -> 1.0 kWh, 2.0 SEK
     freezer.tick(timedelta(minutes=30))
@@ -572,7 +602,7 @@ async def test_zero_power_heartbeat_does_not_update_last_updated_in_state_machin
     entry = _create_entry(with_surcharge=False)
     await _setup_entry(hass, entry)
 
-    cost_reg, _, energy_reg, _ = _get_entry_entities(hass, entry)
+    cost_reg, _, energy_reg, _, _ = _get_entry_entities(hass, entry)
 
     # Heartbeat while P != 0 updates last_updated and accumulates
     freezer.tick(timedelta(seconds=61))
@@ -749,7 +779,7 @@ async def test_options_flow_initial_values_added_after_start_no_double_count_and
     entry = _create_entry()
     await _setup_entry(hass, entry)
 
-    cost_reg, cost_vat_reg, energy_reg, button_reg = _get_entry_entities(hass, entry)
+    cost_reg, cost_vat_reg, energy_reg, _, button_reg = _get_entry_entities(hass, entry)
 
     # Steg 1: Mät 30 minuter -> 1.0 kWh, 2.0 SEK exkl. moms, 2.5 SEK inkl. moms
     freezer.tick(timedelta(minutes=30))
@@ -943,3 +973,256 @@ def test_ha_compat_restore_cache_delegates_to_plugin_when_legacy(
     mock_legacy_extra.assert_called_once_with(
         hass, [(sample_state, {"native_value": 12.3})]
     )
+
+
+async def test_total_power_sensor_zero_single_and_mixed_units(
+    hass: HomeAssistant,
+    enable_custom_integrations_for_test: None,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Verifierar AC-7 och AC-17: 0 sensorer, 1 sensor (W/kW) samt blandade W/kW och kostnadssynk."""
+    freezer.move_to("2026-12-05T10:00:00+00:00")
+    hass.states.async_set(
+        "sensor.test_price", "2.00", {"unit_of_measurement": "SEK/kWh"}
+    )
+
+    # 1. Tom effektsensorlista -> Total effekt är 0.0 kW och kostnad/energi ackumulerar 0.0
+    empty_entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="TomLista",
+        data={
+            CONF_NAME: "TomLista",
+            CONF_POWER_ENTITY: [],
+            CONF_PRICE_ENTITY: "sensor.test_price",
+        },
+        options={},
+    )
+    await _setup_entry(hass, empty_entry)
+    empty_cost, _, empty_energy, empty_power, _ = _get_entry_entities(hass, empty_entry)
+    assert float(hass.states.get(empty_power.entity_id).state) == 0.0  # type: ignore[union-attr]
+
+    freezer.tick(timedelta(hours=1))
+    async_fire_time_changed_exact(hass, dt_util.utcnow())
+    await hass.async_block_till_done()
+    assert float(hass.states.get(empty_energy.entity_id).state) == 0.0  # type: ignore[union-attr]
+    assert float(hass.states.get(empty_cost.entity_id).state) == 0.0  # type: ignore[union-attr]
+
+    # 2. En sensor i W (1500 W -> 1.5 kW)
+    hass.states.async_set("sensor.single_w", "1500", {"unit_of_measurement": "W"})
+    w_entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="EnSensorW",
+        data={
+            CONF_NAME: "EnSensorW",
+            CONF_POWER_ENTITY: ["sensor.single_w"],
+            CONF_PRICE_ENTITY: "sensor.test_price",
+        },
+        options={},
+    )
+    await _setup_entry(hass, w_entry)
+    _, _, _, w_power, _ = _get_entry_entities(hass, w_entry)
+    assert float(hass.states.get(w_power.entity_id).state) == pytest.approx(1.5)  # type: ignore[union-attr]
+
+    # 3. En sensor i kW (2.75 kW -> 2.75 kW)
+    hass.states.async_set("sensor.single_kw", "2.75", {"unit_of_measurement": "kW"})
+    kw_entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="EnSensorKW",
+        data={
+            CONF_NAME: "EnSensorKW",
+            CONF_POWER_ENTITY: ["sensor.single_kw"],
+            CONF_PRICE_ENTITY: "sensor.test_price",
+        },
+        options={},
+    )
+    await _setup_entry(hass, kw_entry)
+    _, _, _, kw_power, _ = _get_entry_entities(hass, kw_entry)
+    assert float(hass.states.get(kw_power.entity_id).state) == pytest.approx(2.75)  # type: ignore[union-attr]
+
+    # 4. Blandade W- och kW-sensorer: 1250 W + 2.5 kW + 750 W = 4.5 kW
+    hass.states.async_set("sensor.p_w1", "1250", {"unit_of_measurement": "W"})
+    hass.states.async_set("sensor.p_kw", "2.5", {"unit_of_measurement": "kW"})
+    hass.states.async_set("sensor.p_w2", "750", {"unit_of_measurement": "W"})
+    mixed_entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="Blandade",
+        data={
+            CONF_NAME: "Blandade",
+            CONF_POWER_ENTITY: ["sensor.p_w1", "sensor.p_kw", "sensor.p_w2"],
+            CONF_PRICE_ENTITY: "sensor.test_price",
+        },
+        options={},
+    )
+    await _setup_entry(hass, mixed_entry)
+    mixed_cost, mixed_vat, mixed_energy, mixed_power, _ = _get_entry_entities(
+        hass, mixed_entry
+    )
+    assert float(hass.states.get(mixed_power.entity_id).state) == pytest.approx(4.5)  # type: ignore[union-attr]
+
+    # Integrera exakt 1 timme med 4.5 kW vid 2.00 SEK/kWh -> 4.5 kWh, 9.0 SEK exkl. moms
+    freezer.tick(timedelta(hours=1))
+    hass.states.async_set("sensor.p_w1", "2250", {"unit_of_measurement": "W"})
+    await hass.async_block_till_done()
+
+    assert float(hass.states.get(mixed_power.entity_id).state) == pytest.approx(5.5)  # type: ignore[union-attr]
+    assert float(hass.states.get(mixed_energy.entity_id).state) == pytest.approx(4.5)  # type: ignore[union-attr]
+    assert float(hass.states.get(mixed_cost.entity_id).state) == pytest.approx(9.0)  # type: ignore[union-attr]
+    assert float(hass.states.get(mixed_vat.entity_id).state) == pytest.approx(11.25)  # type: ignore[union-attr]
+    assert hass.states.get(mixed_energy.entity_id).attributes[
+        ATTR_POWER_KW
+    ] == pytest.approx(  # type: ignore[union-attr]
+        5.5
+    )
+
+
+async def test_total_power_sensor_updates_immediately_via_options_flow(
+    hass: HomeAssistant,
+    enable_custom_integrations_for_test: None,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Verifierar AC-3 och AC-17: Total effekt uppdateras direkt vid tillägg/borttagning i OptionsFlow."""
+    freezer.move_to("2026-12-05T12:00:00+00:00")
+    hass.states.async_set("sensor.p1", "1000", {"unit_of_measurement": "W"})
+    hass.states.async_set("sensor.p2", "2.5", {"unit_of_measurement": "kW"})
+    hass.states.async_set("sensor.p3", "500", {"unit_of_measurement": "W"})
+    hass.states.async_set(
+        "sensor.test_price", "2.00", {"unit_of_measurement": "SEK/kWh"}
+    )
+
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="Huvudmätare",
+        data={
+            CONF_NAME: "Huvudmätare",
+            CONF_POWER_ENTITY: ["sensor.p1"],
+            CONF_PRICE_ENTITY: "sensor.test_price",
+        },
+        options={},
+    )
+    await _setup_entry(hass, entry)
+    cost_reg, _, energy_reg, power_reg, _ = _get_entry_entities(hass, entry)
+    assert float(hass.states.get(power_reg.entity_id).state) == pytest.approx(1.0)  # type: ignore[union-attr]
+
+    # Ackumulera 30 min vid 1.0 kW -> 0.5 kWh, 1.0 SEK
+    freezer.tick(timedelta(minutes=30))
+    async_fire_time_changed_exact(hass, dt_util.utcnow())
+    await hass.async_block_till_done()
+    assert float(hass.states.get(energy_reg.entity_id).state) == pytest.approx(0.5)  # type: ignore[union-attr]
+    assert float(hass.states.get(cost_reg.entity_id).state) == pytest.approx(1.0)  # type: ignore[union-attr]
+
+    # Lägg till två sensorer (2.5 kW + 500 W) -> Total effekt blir direkt 4.0 kW
+    opt1 = await hass.config_entries.options.async_init(entry.entry_id)
+    res1 = await hass.config_entries.options.async_configure(
+        opt1["flow_id"],
+        user_input={
+            CONF_POWER_ENTITY: ["sensor.p1", "sensor.p2", "sensor.p3"],
+            CONF_PRICE_ENTITY: "sensor.test_price",
+        },
+    )
+    assert res1["type"] == "create_entry"
+    await hass.async_block_till_done()
+
+    assert float(hass.states.get(power_reg.entity_id).state) == pytest.approx(4.0)  # type: ignore[union-attr]
+    assert float(hass.states.get(energy_reg.entity_id).state) == pytest.approx(0.5)  # type: ignore[union-attr]
+    assert float(hass.states.get(cost_reg.entity_id).state) == pytest.approx(1.0)  # type: ignore[union-attr]
+
+    # Ta bort sensor.p3 (500 W) -> Total effekt blir direkt 3.5 kW
+    opt2 = await hass.config_entries.options.async_init(entry.entry_id)
+    res2 = await hass.config_entries.options.async_configure(
+        opt2["flow_id"],
+        user_input={
+            CONF_POWER_ENTITY: ["sensor.p1", "sensor.p2"],
+            CONF_PRICE_ENTITY: "sensor.test_price",
+        },
+    )
+    assert res2["type"] == "create_entry"
+    await hass.async_block_till_done()
+    assert float(hass.states.get(power_reg.entity_id).state) == pytest.approx(3.5)  # type: ignore[union-attr]
+
+    # Rensa listan helt -> Total effekt blir direkt 0.0 kW
+    opt3 = await hass.config_entries.options.async_init(entry.entry_id)
+    res3 = await hass.config_entries.options.async_configure(
+        opt3["flow_id"],
+        user_input={
+            CONF_POWER_ENTITY: [],
+            CONF_PRICE_ENTITY: "sensor.test_price",
+        },
+    )
+    assert res3["type"] == "create_entry"
+    await hass.async_block_till_done()
+    assert float(hass.states.get(power_reg.entity_id).state) == 0.0  # type: ignore[union-attr]
+
+
+async def test_total_power_sensor_defensive_edge_cases(
+    hass: HomeAssistant,
+    enable_custom_integrations_for_test: None,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Verifierar AC-12 och AC-17: ogiltiga/saknade/unavailable effektsensorer samt unavailable elpris."""
+    freezer.move_to("2026-12-05T14:00:00+00:00")
+    hass.states.async_set("sensor.valid_w", "1000", {"unit_of_measurement": "W"})
+    hass.states.async_set("sensor.valid_kw", "0.5", {"unit_of_measurement": "kW"})
+    hass.states.async_set("sensor.bad_unavail", STATE_UNAVAILABLE)
+    hass.states.async_set("sensor.bad_unknown", STATE_UNKNOWN)
+    hass.states.async_set("sensor.bad_text", "abc", {"unit_of_measurement": "W"})
+    hass.states.async_set("sensor.bad_unit", "10", {"unit_of_measurement": "A"})
+    # sensor.missing_power saknas helt i hass.states
+    hass.states.async_set(
+        "sensor.test_price", "2.00", {"unit_of_measurement": "SEK/kWh"}
+    )
+
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="Kantfall",
+        data={
+            CONF_NAME: "Kantfall",
+            CONF_POWER_ENTITY: [
+                "sensor.valid_w",
+                "sensor.valid_kw",
+                "sensor.bad_unavail",
+                "sensor.bad_unknown",
+                "sensor.bad_text",
+                "sensor.bad_unit",
+                "sensor.missing_power",
+            ],
+            CONF_PRICE_ENTITY: "sensor.test_price",
+        },
+        options={},
+    )
+    await _setup_entry(hass, entry)
+    cost_reg, _, energy_reg, power_reg, _ = _get_entry_entities(hass, entry)
+
+    # Endast sensor.valid_w (1.0 kW) + sensor.valid_kw (0.5 kW) summeras -> 1.5 kW
+    assert float(hass.states.get(power_reg.entity_id).state) == pytest.approx(1.5)  # type: ignore[union-attr]
+
+    # 1 timme med 1.5 kW och 2.00 SEK/kWh -> 1.5 kWh, 3.0 SEK
+    freezer.tick(timedelta(hours=1))
+    hass.states.async_set("sensor.test_price", STATE_UNAVAILABLE)
+    await hass.async_block_till_done()
+
+    assert float(hass.states.get(energy_reg.entity_id).state) == pytest.approx(1.5)  # type: ignore[union-attr]
+    assert float(hass.states.get(cost_reg.entity_id).state) == pytest.approx(3.0)  # type: ignore[union-attr]
+    # När elpriset blir unavailable pausas integreringen, men Total effekt visar fortfarande 1.5 kW
+    assert hass.states.get(energy_reg.entity_id).attributes[ATTR_POWER_KW] is None  # type: ignore[union-attr]
+    assert float(hass.states.get(power_reg.entity_id).state) == pytest.approx(1.5)  # type: ignore[union-attr]
+
+    # Även om en effektsensor ändras medan priset är unavailable uppdateras Total effekt direkt
+    hass.states.async_set("sensor.valid_w", "2500", {"unit_of_measurement": "W"})
+    await hass.async_block_till_done()
+    assert float(hass.states.get(power_reg.entity_id).state) == pytest.approx(3.0)  # type: ignore[union-attr]
+
+    # Återställ priset och gör därefter ALLA effektsensorer ogiltiga -> Total effekt blir unknown
+    hass.states.async_set(
+        "sensor.test_price", "2.00", {"unit_of_measurement": "SEK/kWh"}
+    )
+    await hass.async_block_till_done()
+    hass.states.async_set("sensor.valid_w", STATE_UNAVAILABLE)
+    hass.states.async_set("sensor.valid_kw", "NaN", {"unit_of_measurement": "kW"})
+    await hass.async_block_till_done()
+
+    assert hass.states.get(power_reg.entity_id).state == STATE_UNKNOWN  # type: ignore[union-attr]
+
+    # Återställ en sensor -> Total effekt återgår direkt till giltigt värde
+    hass.states.async_set("sensor.valid_kw", "1.25", {"unit_of_measurement": "kW"})
+    await hass.async_block_till_done()
+    assert float(hass.states.get(power_reg.entity_id).state) == pytest.approx(1.25)  # type: ignore[union-attr]
