@@ -18,6 +18,7 @@ CONF_SURCHARGE_ENTITY: Final = "surcharge_entity"
 CONF_INITIAL_ENERGY_KWH: Final = "initial_energy_kwh"
 CONF_INITIAL_COST_SEK: Final = "initial_cost_sek"
 
+POWER_ENTITY_DOMAIN: Final = "sensor"
 ALLOWED_ENTITY_DOMAINS: Final[list[str]] = ["sensor", "input_number"]
 
 HEARTBEAT_INTERVAL_SECONDS: Final = 60

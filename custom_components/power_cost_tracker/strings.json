@@ -6,13 +6,13 @@
         "description": "Configure an energy and electricity cost tracker from power, price, and optional surcharge entities.",
         "data": {
           "name": "Name",
-          "power_entity": "Power sensor",
+          "power_entity": "Power sensors (optional list)",
           "price_entity": "Electricity price sensor",
           "surcharge_entity": "Surcharge sensor (optional)"
         },
         "data_description": {
           "name": "Display name for the device and entities.",
-          "power_entity": "Source entity reporting instantaneous power in W or kW.",
+          "power_entity": "Select zero, one, or more power sensors reporting instantaneous power in W or kW.",
           "price_entity": "Source entity reporting current electricity price (e.g., SEK/kWh, kr/kWh, or öre/kWh).",
           "surcharge_entity": "Optional entity for grid fee, tax, or surcharge per kWh."
         }
@@ -21,7 +21,7 @@
     "error": {
       "invalid_name": "Name cannot be empty.",
       "entity_not_found": "The selected entity could not be found.",
-      "invalid_entity_domain": "Only entities from the sensor or input_number domain are supported."
+      "invalid_entity_domain": "Invalid entity domain for the selected field (power sensors must be from the sensor domain; price and surcharge accept sensor or input_number)."
     }
   },
   "options": {
@@ -30,14 +30,14 @@
         "title": "Configure Power Cost Tracker",
         "description": "Update source entities without resetting accumulated energy or cost.",
         "data": {
-          "power_entity": "Power sensor",
+          "power_entity": "Power sensors (optional list)",
           "price_entity": "Electricity price sensor",
           "surcharge_entity": "Surcharge sensor (optional)",
           "initial_energy_kwh": "Initial energy (kWh)",
           "initial_cost_sek": "Initial cost excl. VAT (SEK)"
         },
         "data_description": {
-          "power_entity": "Source entity reporting instantaneous power in W or kW.",
+          "power_entity": "Select zero, one, or more power sensors reporting instantaneous power in W or kW.",
           "price_entity": "Source entity reporting current electricity price (e.g., SEK/kWh, kr/kWh, or öre/kWh).",
           "surcharge_entity": "Optional entity for grid fee, tax, or surcharge per kWh. Leave empty to remove.",
           "initial_energy_kwh": "Energy consumed before tracking started (added to the total and reset on Reset).",
@@ -47,7 +47,7 @@
     },
     "error": {
       "entity_not_found": "The selected entity could not be found.",
-      "invalid_entity_domain": "Only entities from the sensor or input_number domain are supported.",
+      "invalid_entity_domain": "Invalid entity domain for the selected field (power sensors must be from the sensor domain; price and surcharge accept sensor or input_number).",
       "invalid_initial_value": "Enter a valid non-negative number."
     }
   },

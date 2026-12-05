@@ -1,13 +1,13 @@
-# Version: 2026-12-05 - Beräkningsmotor för Power Cost Tracker
+# Version: 2026-12-05 - Beräkningsmotor för Power Cost Tracker med multi-effektstöd
 """Beräkningsmotor med tidsintegrering och kantfallshantering för Power Cost Tracker."""
 
 from __future__ import annotations
 
 import logging
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Mapping
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import (
@@ -41,22 +41,65 @@ if TYPE_CHECKING:
 _LOGGER = logging.getLogger(__name__)
 
 
-def resolve_source_entities(entry: ConfigEntry) -> tuple[str, str, str | None]:
+def normalize_entity_list(raw_value: Any) -> list[str]:
+    """Normaliserar enskilt entitets-ID, stränglista eller tomt värde till unik lista.
+
+    Används för bakåtkompatibilitet om en äldre konfiguration lagrat en enskild
+    sträng för effektsensor i stället för en lista av entitets-ID:n.
+
+    Parametrar:
+        raw_value: Råvärde från konfiguration eller formulär (None, str eller lista).
+
+    Returvärde:
+        Deduplicerad lista av icke-tomma trimmade entitets-ID:n i ursprungsordning.
+    """
+    if raw_value is None:
+        return []
+    if isinstance(raw_value, str):
+        stripped = raw_value.strip()
+        return [stripped] if stripped else []
+    if isinstance(raw_value, (bytes, bytearray, Mapping)) or not isinstance(
+        raw_value, Iterable
+    ):
+        return []
+
+    seen: set[str] = set()
+    normalized: list[str] = []
+    for item in raw_value:
+        if not isinstance(item, str):
+            continue
+        stripped = item.strip()
+        if stripped and stripped not in seen:
+            seen.add(stripped)
+            normalized.append(stripped)
+    return normalized
+
+
+def resolve_source_entities(
+    entry: ConfigEntry,
+) -> tuple[list[str], str, str | None]:
     """Löser ut konfigurerade källentiteter från options med fallback till data.
 
-    Tar hänsyn till om användaren aktivt rensat den valfria påslagsentiteten
-    i OptionsFlow så att ett gammalt värde i entry.data inte återaktiveras.
+    Tar hänsyn till om användaren aktivt rensat listan med effektsensorer eller
+    den valfria påslagsentiteten i OptionsFlow så att gamla värden i entry.data
+    inte återaktiveras. Äldre enstaka strängvärden normaliseras till en lista.
 
     Parametrar:
         entry: Konfigurationsposten för integrationen.
 
     Returvärde:
-        En tupel med (power_entity, price_entity, surcharge_entity).
+        En tupel med (power_entities, price_entity, surcharge_entity).
     """
     options = entry.options
     data = entry.data
 
-    power_entity = str(options.get(CONF_POWER_ENTITY) or data[CONF_POWER_ENTITY])
+    # En tom lista [] i options betyder att användaren medvetet rensat alla effektsensorer.
+    if CONF_POWER_ENTITY in options:
+        raw_power = options[CONF_POWER_ENTITY]
+    else:
+        raw_power = data.get(CONF_POWER_ENTITY)
+    power_entities = normalize_entity_list(raw_power)
+
     price_entity = str(options.get(CONF_PRICE_ENTITY) or data[CONF_PRICE_ENTITY])
 
     if CONF_SURCHARGE_ENTITY in options:
@@ -72,7 +115,7 @@ def resolve_source_entities(entry: ConfigEntry) -> tuple[str, str, str | None]:
         if isinstance(raw_surcharge, str) and raw_surcharge.strip()
         else None
     )
-    return power_entity, price_entity, surcharge_entity
+    return power_entities, price_entity, surcharge_entity
 
 
 def resolve_initial_values(entry: ConfigEntry) -> tuple[float, float]:
@@ -144,15 +187,18 @@ def _parse_finite_float(raw_value: str | None) -> float | None:
     return 0.0 if value == 0.0 else value
 
 
-def _normalize_power_to_kw(state: State | None, entity_id: str) -> float | None:
-    """Läser av och normaliserar en effektsensors tillstånd till kW.
+def _normalize_power_to_w(state: State | None, entity_id: str) -> float | None:
+    """Läser av och normaliserar en effektsensors tillstånd till Watt (W).
+
+    Stödjer både W och kW (samt saknad enhet som W) så att flera sensorer
+    med blandade effektenheter kan summeras med full precision före kW-omvandling.
 
     Parametrar:
         state: Senaste State-objekt för effektsensorn.
         entity_id: Entitets-ID för loggning vid okänd enhet.
 
     Returvärde:
-        Effekt i kW, eller None om tillståndet är otillgängligt eller har okänd enhet.
+        Effekt i W, eller None om tillståndet saknas/är ogiltigt eller har okänd enhet.
     """
     if state is None:
         return None
@@ -161,21 +207,22 @@ def _normalize_power_to_kw(state: State | None, entity_id: str) -> float | None:
         return None
 
     unit = state.attributes.get(ATTR_UNIT_OF_MEASUREMENT)
-    # Saknad enhet (t.ex. från en enkel input_number) tolkas som Watt enligt specifikationen.
+    # Saknad enhet tolkas som Watt enligt specifikationen.
     if unit is None or (isinstance(unit, str) and not unit.strip()):
-        normalized = value / 1000.0
-        return 0.0 if normalized == 0.0 else normalized
+        return 0.0 if value == 0.0 else value
 
     if isinstance(unit, str):
         unit_lower = unit.strip().lower()
         if unit_lower == "w":
-            normalized = value / 1000.0
-            return 0.0 if normalized == 0.0 else normalized
+            return 0.0 if value == 0.0 else value
         if unit_lower == "kw":
-            return value
+            watts = value * 1000.0
+            if not math.isfinite(watts):
+                return None
+            return 0.0 if watts == 0.0 else watts
 
     _LOGGER.warning(
-        "Effektenheten '%s' stöds inte för %s; pausar integreringen",
+        "Effektenheten '%s' stöds inte för %s; hoppar över sensorn",
         unit,
         entity_id,
     )
@@ -240,7 +287,7 @@ class PowerCostTrackerCoordinator:
         self.hass = hass
         self.entry = entry
         (
-            self.power_entity,
+            self.power_entities,
             self.price_entity,
             self.surcharge_entity,
         ) = resolve_source_entities(entry)
@@ -403,9 +450,20 @@ class PowerCostTrackerCoordinator:
         # Läs in aktuella källvärden direkt utan att räkna tid före uppstart.
         self.async_refresh_sources()
 
-        tracked_entities = [self.power_entity, self.price_entity]
-        if self.surcharge_entity is not None:
-            tracked_entities.append(self.surcharge_entity)
+        # Spåra alla unika valda effektsensorer samt pris- och eventuell påslagsentitet.
+        tracked_entities = list(
+            dict.fromkeys(
+                [
+                    *self.power_entities,
+                    self.price_entity,
+                    *(
+                        [self.surcharge_entity]
+                        if self.surcharge_entity is not None
+                        else []
+                    ),
+                ]
+            )
+        )
 
         self._unsub_callbacks.append(
             async_track_state_change_event(
@@ -447,18 +505,36 @@ class PowerCostTrackerCoordinator:
 
     @callback
     def _read_sources(self) -> tuple[float | None, float | None]:
-        """Läser och normaliserar effekt, elpris och eventuell påslagsentitet.
+        """Läser, konverterar och summerar effektsensorer samt elpris och påslag.
 
-        Om någon obligatorisk entitet eller konfigurerad påslagsentitet är
-        ogiltig returneras (None, None) så att beräkningen pausas säkert.
+        Tom effektsensorlista ger 0.0 kW. Vid flera effektsensorer summeras alla
+        giltiga värden i W (oavsett om de rapporteras i W eller kW) så att enskilda
+        otillgängliga eller ogiltiga sensorer inte slår ut övriga. Om inga giltiga
+        effektvärden finns när minst en sensor är konfigurerad pausas integreringen.
 
         Returvärde:
             En tupel med (power_kw, total_price_sek_per_kwh) eller (None, None).
         """
-        power_kw = _normalize_power_to_kw(
-            self.hass.states.get(self.power_entity),
-            self.power_entity,
-        )
+        if not self.power_entities:
+            power_kw: float | None = 0.0
+        else:
+            total_watts = 0.0
+            valid_power_sensors = 0
+            for entity_id in self.power_entities:
+                watts = _normalize_power_to_w(
+                    self.hass.states.get(entity_id),
+                    entity_id,
+                )
+                if watts is not None:
+                    total_watts += watts
+                    valid_power_sensors += 1
+
+            if valid_power_sensors == 0 or not math.isfinite(total_watts):
+                power_kw = None
+            else:
+                normalized_kw = total_watts / 1000.0
+                power_kw = 0.0 if normalized_kw == 0.0 else normalized_kw
+
         price_sek = _normalize_price_to_sek_per_kwh(
             self.hass.states.get(self.price_entity)
         )
@@ -628,6 +704,8 @@ class PowerCostTrackerCoordinator:
             new_initial_energy_kwh: Nytt startvärde för energi i kWh.
             new_initial_cost_sek: Nytt startvärde för kostnad exkl. moms i SEK.
         """
+        prev_energy = self.total_energy_kwh
+        prev_cost = self.total_cost_sek
         now = dt_util.utcnow()
         self._integrate_until(now)
         self.last_update = now
@@ -639,6 +717,8 @@ class PowerCostTrackerCoordinator:
             self.total_cost_sek += delta_cost
             self.initial_energy_kwh = new_initial_energy_kwh
             self.initial_cost_sek = new_initial_cost_sek
+
+        if self.total_energy_kwh != prev_energy or self.total_cost_sek != prev_cost:
             self._notify_listeners()
 
     @callback

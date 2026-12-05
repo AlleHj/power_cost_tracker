@@ -1,4 +1,4 @@
-# Version: 2026-12-05 - Tester för ConfigFlow och OptionsFlow (Task 2 / AC-2, AC-3)
+# Version: 2026-12-05 - Tester för ConfigFlow och OptionsFlow (Task 2, 7, 8 / AC-2, AC-3, AC-16, AC-17)
 """Tests for Power Cost Tracker config flow and options flow."""
 
 from __future__ import annotations
@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 from homeassistant import config_entries
+from homeassistant.components.sensor import SensorDeviceClass
 from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType, InvalidData
@@ -90,7 +91,15 @@ async def test_config_flow_shows_initial_form_and_serializes_schema(
         CONF_SURCHARGE_ENTITY,
     ]
     assert isinstance(schema_fields[CONF_NAME], selector.TextSelector)
-    for entity_field in (CONF_POWER_ENTITY, CONF_PRICE_ENTITY, CONF_SURCHARGE_ENTITY):
+
+    power_sel = schema_fields[CONF_POWER_ENTITY]
+    assert isinstance(power_sel, selector.EntitySelector)
+    power_serialized = power_sel.serialize()["selector"]["entity"]
+    assert power_serialized["domain"] == ["sensor"]
+    assert power_serialized["device_class"] == [SensorDeviceClass.POWER]
+    assert power_serialized["multiple"] is True
+
+    for entity_field in (CONF_PRICE_ENTITY, CONF_SURCHARGE_ENTITY):
         entity_sel = schema_fields[entity_field]
         assert isinstance(entity_sel, selector.EntitySelector)
         assert entity_sel.serialize()["selector"]["entity"]["domain"] == [
@@ -113,7 +122,7 @@ async def test_config_flow_success_without_surcharge_and_trimmed_name(
         result["flow_id"],
         user_input={
             CONF_NAME: "  Torktumlare  ",
-            CONF_POWER_ENTITY: "sensor.dryer_power",
+            CONF_POWER_ENTITY: ["sensor.dryer_power"],
             CONF_PRICE_ENTITY: "sensor.nordpool_price",
         },
     )
@@ -122,7 +131,7 @@ async def test_config_flow_success_without_surcharge_and_trimmed_name(
     assert result2["title"] == "Torktumlare"
     assert result2["data"] == {
         CONF_NAME: "Torktumlare",
-        CONF_POWER_ENTITY: "sensor.dryer_power",
+        CONF_POWER_ENTITY: ["sensor.dryer_power"],
         CONF_PRICE_ENTITY: "sensor.nordpool_price",
     }
     assert CONF_SURCHARGE_ENTITY not in result2["data"]
@@ -168,7 +177,7 @@ async def test_config_flow_success_with_input_numbers_and_multiple_instances(
         first["flow_id"],
         user_input={
             CONF_NAME: "Billaddare",
-            CONF_POWER_ENTITY: "input_number.manual_power",
+            CONF_POWER_ENTITY: ["sensor.dryer_power"],
             CONF_PRICE_ENTITY: "input_number.fixed_price",
             CONF_SURCHARGE_ENTITY: "input_number.extra_surcharge",
         },
@@ -176,7 +185,7 @@ async def test_config_flow_success_with_input_numbers_and_multiple_instances(
     assert first_done["type"] is FlowResultType.CREATE_ENTRY
     assert first_done["data"] == {
         CONF_NAME: "Billaddare",
-        CONF_POWER_ENTITY: "input_number.manual_power",
+        CONF_POWER_ENTITY: ["sensor.dryer_power"],
         CONF_PRICE_ENTITY: "input_number.fixed_price",
         CONF_SURCHARGE_ENTITY: "input_number.extra_surcharge",
     }
@@ -264,11 +273,14 @@ async def test_config_flow_entity_not_found_error(
 
     user_input: dict[str, Any] = {
         CONF_NAME: "Test",
-        CONF_POWER_ENTITY: "sensor.dryer_power",
+        CONF_POWER_ENTITY: ["sensor.dryer_power"],
         CONF_PRICE_ENTITY: "sensor.nordpool_price",
         CONF_SURCHARGE_ENTITY: "sensor.grid_surcharge",
     }
-    user_input[missing_field] = "sensor.does_not_exist"
+    if missing_field == CONF_POWER_ENTITY:
+        user_input[missing_field] = ["sensor.dryer_power", "sensor.does_not_exist"]
+    else:
+        user_input[missing_field] = "sensor.does_not_exist"
 
     result = await hass.config_entries.flow.async_init(
         DOMAIN, context={"source": config_entries.SOURCE_USER}
@@ -285,6 +297,7 @@ async def test_config_flow_entity_not_found_error(
     ("bad_field", "bad_entity"),
     [
         (CONF_POWER_ENTITY, "light.lamp"),
+        (CONF_POWER_ENTITY, ["sensor.dryer_power", "input_number.manual_power"]),
         (CONF_PRICE_ENTITY, "switch.plug"),
         (CONF_SURCHARGE_ENTITY, "binary_sensor.door"),
     ],
@@ -293,15 +306,16 @@ async def test_config_flow_invalid_entity_domain_error(
     hass: HomeAssistant,
     enable_custom_integrations_for_test: None,
     bad_field: str,
-    bad_entity: str,
+    bad_entity: str | list[str],
 ) -> None:
     """Verify unsupported entity domains report invalid_entity_domain."""
     _register_default_entities(hass)
-    hass.states.async_set(bad_entity, "on")
+    if isinstance(bad_entity, str):
+        hass.states.async_set(bad_entity, "on")
 
     user_input: dict[str, Any] = {
         CONF_NAME: "Test",
-        CONF_POWER_ENTITY: "sensor.dryer_power",
+        CONF_POWER_ENTITY: ["sensor.dryer_power"],
         CONF_PRICE_ENTITY: "sensor.nordpool_price",
         CONF_SURCHARGE_ENTITY: "sensor.grid_surcharge",
     }
@@ -351,7 +365,7 @@ async def test_options_flow_prefills_from_data_and_updates_entities(
     assert result["type"] is FlowResultType.FORM
     assert result["step_id"] == "init"
     assert _extract_suggested_values(result["data_schema"]) == {
-        CONF_POWER_ENTITY: "sensor.dryer_power",
+        CONF_POWER_ENTITY: ["sensor.dryer_power"],
         CONF_PRICE_ENTITY: "sensor.nordpool_price",
         CONF_SURCHARGE_ENTITY: "sensor.grid_surcharge",
         CONF_INITIAL_ENERGY_KWH: 0.0,
@@ -361,7 +375,7 @@ async def test_options_flow_prefills_from_data_and_updates_entities(
     result2 = await hass.config_entries.options.async_configure(
         result["flow_id"],
         user_input={
-            CONF_POWER_ENTITY: "input_number.manual_power",
+            CONF_POWER_ENTITY: ["sensor.dryer_power", "sensor.washer_power"],
             CONF_PRICE_ENTITY: "input_number.fixed_price",
             CONF_SURCHARGE_ENTITY: "input_number.extra_surcharge",
         },
@@ -369,7 +383,7 @@ async def test_options_flow_prefills_from_data_and_updates_entities(
 
     assert result2["type"] is FlowResultType.CREATE_ENTRY
     assert result2["data"] == {
-        CONF_POWER_ENTITY: "input_number.manual_power",
+        CONF_POWER_ENTITY: ["sensor.dryer_power", "sensor.washer_power"],
         CONF_PRICE_ENTITY: "input_number.fixed_price",
         CONF_SURCHARGE_ENTITY: "input_number.extra_surcharge",
         CONF_INITIAL_ENERGY_KWH: 0.0,
@@ -409,7 +423,7 @@ async def test_options_flow_clear_surcharge_does_not_fallback_to_data(
     )
     assert result2["type"] is FlowResultType.CREATE_ENTRY
     assert entry.options == {
-        CONF_POWER_ENTITY: "sensor.washer_power",
+        CONF_POWER_ENTITY: ["sensor.washer_power"],
         CONF_PRICE_ENTITY: "sensor.nordpool_price",
         CONF_INITIAL_ENERGY_KWH: 0.0,
         CONF_INITIAL_COST_SEK: 0.0,
@@ -421,7 +435,7 @@ async def test_options_flow_clear_surcharge_does_not_fallback_to_data(
     assert reopened["type"] is FlowResultType.FORM
     suggested = _extract_suggested_values(reopened["data_schema"])
     assert suggested == {
-        CONF_POWER_ENTITY: "sensor.washer_power",
+        CONF_POWER_ENTITY: ["sensor.washer_power"],
         CONF_PRICE_ENTITY: "sensor.nordpool_price",
         CONF_INITIAL_ENERGY_KWH: 0.0,
         CONF_INITIAL_COST_SEK: 0.0,
@@ -455,14 +469,14 @@ async def test_options_flow_validation_errors_and_suggested_preservation(
     missing = await hass.config_entries.options.async_configure(
         result["flow_id"],
         user_input={
-            CONF_POWER_ENTITY: "sensor.missing",
+            CONF_POWER_ENTITY: ["sensor.missing"],
             CONF_PRICE_ENTITY: "sensor.nordpool_price",
         },
     )
     assert missing["type"] is FlowResultType.FORM
     assert missing["errors"] == {CONF_POWER_ENTITY: ERROR_ENTITY_NOT_FOUND}
     assert _extract_suggested_values(missing["data_schema"]) == {
-        CONF_POWER_ENTITY: "sensor.missing",
+        CONF_POWER_ENTITY: ["sensor.missing"],
         CONF_PRICE_ENTITY: "sensor.nordpool_price",
         CONF_INITIAL_ENERGY_KWH: 0.0,
         CONF_INITIAL_COST_SEK: 0.0,
@@ -515,7 +529,7 @@ async def test_options_flow_accepts_unavailable_entities(
     )
     assert updated["type"] is FlowResultType.CREATE_ENTRY
     assert updated["data"] == {
-        CONF_POWER_ENTITY: "sensor.new_power",
+        CONF_POWER_ENTITY: ["sensor.new_power"],
         CONF_PRICE_ENTITY: "sensor.nordpool_price",
         CONF_INITIAL_ENERGY_KWH: 0.0,
         CONF_INITIAL_COST_SEK: 0.0,
@@ -534,11 +548,11 @@ async def test_options_flow_prefills_surcharge_from_existing_options(
         title="Torktumlare",
         data={
             CONF_NAME: "Torktumlare",
-            CONF_POWER_ENTITY: "sensor.dryer_power",
+            CONF_POWER_ENTITY: ["sensor.dryer_power"],
             CONF_PRICE_ENTITY: "sensor.nordpool_price",
         },
         options={
-            CONF_POWER_ENTITY: "input_number.manual_power",
+            CONF_POWER_ENTITY: ["sensor.washer_power", "sensor.dryer_power"],
             CONF_PRICE_ENTITY: "input_number.fixed_price",
             CONF_SURCHARGE_ENTITY: "input_number.extra_surcharge",
         },
@@ -548,7 +562,7 @@ async def test_options_flow_prefills_surcharge_from_existing_options(
     result = await hass.config_entries.options.async_init(entry.entry_id)
     assert result["type"] is FlowResultType.FORM
     assert _extract_suggested_values(result["data_schema"]) == {
-        CONF_POWER_ENTITY: "input_number.manual_power",
+        CONF_POWER_ENTITY: ["sensor.washer_power", "sensor.dryer_power"],
         CONF_PRICE_ENTITY: "input_number.fixed_price",
         CONF_SURCHARGE_ENTITY: "input_number.extra_surcharge",
         CONF_INITIAL_ENERGY_KWH: 0.0,
@@ -645,3 +659,139 @@ async def test_config_flow_rejects_malformed_entity_id_via_selector(
                 CONF_PRICE_ENTITY: "sensor.nordpool_price",
             },
         )
+
+
+async def test_config_flow_power_entities_empty_multiple_and_legacy_string(
+    hass: HomeAssistant,
+    enable_custom_integrations_for_test: None,
+) -> None:
+    """Verifierar AC-17: tom lista, flera W/kW-sensorer samt normalisering av sträng."""
+    _register_default_entities(hass)
+    hass.states.async_set("sensor.ev_power_kw", "3.6", {"unit_of_measurement": "kW"})
+
+    # 1) Tom lista (0 effektsensorer) accepteras utan fel
+    res_empty = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": config_entries.SOURCE_USER}
+    )
+    done_empty = await hass.config_entries.flow.async_configure(
+        res_empty["flow_id"],
+        user_input={
+            CONF_NAME: "Tom mätare",
+            CONF_POWER_ENTITY: [],
+            CONF_PRICE_ENTITY: "sensor.nordpool_price",
+        },
+    )
+    assert done_empty["type"] is FlowResultType.CREATE_ENTRY
+    assert done_empty["data"][CONF_POWER_ENTITY] == []
+
+    # 2) Flera sensorer med blandade enheter (W + kW) sparas i en lista
+    res_multi = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": config_entries.SOURCE_USER}
+    )
+    done_multi = await hass.config_entries.flow.async_configure(
+        res_multi["flow_id"],
+        user_input={
+            CONF_NAME: "Grupp W och kW",
+            CONF_POWER_ENTITY: ["sensor.dryer_power", "sensor.ev_power_kw"],
+            CONF_PRICE_ENTITY: "sensor.nordpool_price",
+        },
+    )
+    assert done_multi["type"] is FlowResultType.CREATE_ENTRY
+    assert done_multi["data"][CONF_POWER_ENTITY] == [
+        "sensor.dryer_power",
+        "sensor.ev_power_kw",
+    ]
+
+    # 3) Äldre enskild sträng normaliseras automatiskt till lista
+    res_str = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": config_entries.SOURCE_USER}
+    )
+    done_str = await hass.config_entries.flow.async_configure(
+        res_str["flow_id"],
+        user_input={
+            CONF_NAME: "Enskild sträng",
+            CONF_POWER_ENTITY: "sensor.dryer_power",
+            CONF_PRICE_ENTITY: "sensor.nordpool_price",
+        },
+    )
+    assert done_str["type"] is FlowResultType.CREATE_ENTRY
+    assert done_str["data"][CONF_POWER_ENTITY] == ["sensor.dryer_power"]
+
+
+async def test_options_flow_add_remove_and_clear_power_entities(
+    hass: HomeAssistant,
+    enable_custom_integrations_for_test: None,
+) -> None:
+    """Verifierar AC-17: lägga till, ta bort och rensa effektsensorer helt i OptionsFlow."""
+    _register_default_entities(hass)
+    hass.states.async_set("sensor.ev_power_kw", "2.2", {"unit_of_measurement": "kW"})
+
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="Huvudmätare",
+        data={
+            CONF_NAME: "Huvudmätare",
+            CONF_POWER_ENTITY: ["sensor.dryer_power"],
+            CONF_PRICE_ENTITY: "sensor.nordpool_price",
+        },
+        options={},
+    )
+    entry.add_to_hass(hass)
+
+    # Steg 1: Lägg till ytterligare två effektsensorer
+    init1 = await hass.config_entries.options.async_init(entry.entry_id)
+    assert _extract_suggested_values(init1["data_schema"])[CONF_POWER_ENTITY] == [
+        "sensor.dryer_power"
+    ]
+    save1 = await hass.config_entries.options.async_configure(
+        init1["flow_id"],
+        user_input={
+            CONF_POWER_ENTITY: [
+                "sensor.dryer_power",
+                "sensor.washer_power",
+                "sensor.ev_power_kw",
+            ],
+            CONF_PRICE_ENTITY: "sensor.nordpool_price",
+        },
+    )
+    assert save1["type"] is FlowResultType.CREATE_ENTRY
+    assert entry.options[CONF_POWER_ENTITY] == [
+        "sensor.dryer_power",
+        "sensor.washer_power",
+        "sensor.ev_power_kw",
+    ]
+
+    # Steg 2: Ta bort en sensor ur listan
+    init2 = await hass.config_entries.options.async_init(entry.entry_id)
+    assert _extract_suggested_values(init2["data_schema"])[CONF_POWER_ENTITY] == [
+        "sensor.dryer_power",
+        "sensor.washer_power",
+        "sensor.ev_power_kw",
+    ]
+    save2 = await hass.config_entries.options.async_configure(
+        init2["flow_id"],
+        user_input={
+            CONF_POWER_ENTITY: ["sensor.dryer_power", "sensor.ev_power_kw"],
+            CONF_PRICE_ENTITY: "sensor.nordpool_price",
+        },
+    )
+    assert save2["type"] is FlowResultType.CREATE_ENTRY
+    assert entry.options[CONF_POWER_ENTITY] == [
+        "sensor.dryer_power",
+        "sensor.ev_power_kw",
+    ]
+
+    # Steg 3: Rensa listan helt -> [] sparas och faller INTE tillbaka till entry.data
+    init3 = await hass.config_entries.options.async_init(entry.entry_id)
+    save3 = await hass.config_entries.options.async_configure(
+        init3["flow_id"],
+        user_input={
+            CONF_POWER_ENTITY: [],
+            CONF_PRICE_ENTITY: "sensor.nordpool_price",
+        },
+    )
+    assert save3["type"] is FlowResultType.CREATE_ENTRY
+    assert entry.options[CONF_POWER_ENTITY] == []
+
+    reopened = await hass.config_entries.options.async_init(entry.entry_id)
+    assert _extract_suggested_values(reopened["data_schema"])[CONF_POWER_ENTITY] == []
