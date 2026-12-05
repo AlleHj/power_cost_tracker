@@ -171,12 +171,23 @@ async def test_all_component_python_files_present_with_version_header() -> None:
                     wf_path.name
                 )
         for job in wf_data.get("jobs", {}).values():
+            matrix = job.get("strategy", {}).get("matrix", {})
+            for py_ver in matrix.get("python-version", []):
+                assert str(py_ver) not in ("3.12", "3.13"), (
+                    f"Utgången Python-version {py_ver} i {wf_path.name}"
+                )
             for step in job.get("steps", []):
                 run_cmd = step.get("run", "")
                 if "pytest " in run_cmd:
                     assert "exit 0" not in run_cmd, (
                         f"Maskerad exit 0 efter pytest i {wf_path.name}"
                     )
+
+    hacs_path = Path(__file__).resolve().parent.parent / "hacs.json"
+    hacs_data = yaml.safe_load(hacs_path.read_text(encoding="utf-8"))
+    assert isinstance(hacs_data, dict)
+    assert isinstance(hacs_data.get("homeassistant"), str)
+    assert hacs_data["homeassistant"].startswith("2026.")
 
 
 async def test_reset_service_by_entity_id_deduplicates_and_finalizes_interval(

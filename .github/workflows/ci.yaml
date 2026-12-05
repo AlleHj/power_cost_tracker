@@ -1,4 +1,4 @@
-# Version: 2026-12-05 - CI-säkrad workflow utan Node 20-actions, utan felmaskering och med ren HA Dev-testning
+# Version: 2026-12-05 - CI-säkrad workflow med Python 3.14, Node 24-actions, utan felmaskering och med ren HA Dev-testning
 name: CI (Test Current & Next)
 
 on:
@@ -71,7 +71,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.12", "3.13", "3.14"]
+        python-version: ["3.14"]
     steps:
       - name: Checkout
         uses: actions/checkout@v6
