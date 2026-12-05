@@ -32,24 +32,32 @@
         "data": {
           "power_entity": "Effektsensor",
           "price_entity": "Elprissensor",
-          "surcharge_entity": "Påslagssensor (valfri)"
+          "surcharge_entity": "Påslagssensor (valfri)",
+          "initial_energy_kwh": "Startvärde energi (kWh)",
+          "initial_cost_sek": "Startvärde kostnad exkl. moms (SEK)"
         },
         "data_description": {
           "power_entity": "Källentitet som rapporterar aktuell effekt i W eller kW.",
           "price_entity": "Källentitet som rapporterar aktuellt elpris (t.ex. SEK/kWh, kr/kWh eller öre/kWh).",
-          "surcharge_entity": "Valfri entitet för elöverföring, skatt eller påslag per kWh. Lämna tomt för att ta bort."
+          "surcharge_entity": "Valfri entitet för elöverföring, skatt eller påslag per kWh. Lämna tomt för att ta bort.",
+          "initial_energy_kwh": "Energi som förbrukats innan mätningen påbörjades (adderas till totalen och nollställs vid Nollställ).",
+          "initial_cost_sek": "Elkostnad exklusive moms innan mätningen påbörjades (kostnad inkl. moms beräknas automatiskt; nollställs vid Nollställ)."
         }
       }
     },
     "error": {
       "entity_not_found": "Den valda entiteten kunde inte hittas.",
-      "invalid_entity_domain": "Endast entiteter från domänen sensor eller input_number stöds."
+      "invalid_entity_domain": "Endast entiteter från domänen sensor eller input_number stöds.",
+      "invalid_initial_value": "Ange ett giltigt icke-negativt tal."
     }
   },
   "entity": {
     "sensor": {
       "cost": {
         "name": "Kostnad"
+      },
+      "cost_incl_vat": {
+        "name": "Kostnad (inkl. moms)"
       },
       "energy": {
         "name": "Energi"

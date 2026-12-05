@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -15,22 +16,32 @@ from homeassistant.config_entries import (
     ConfigFlowResult,
     OptionsFlow,
 )
+from homeassistant.const import UnitOfEnergy
 from homeassistant.core import HomeAssistant, callback, valid_entity_id
 from homeassistant.helpers.selector import (
     EntitySelector,
     EntitySelectorConfig,
+    NumberSelector,
+    NumberSelectorConfig,
+    NumberSelectorMode,
     TextSelector,
 )
 
 from .const import (
     ALLOWED_ENTITY_DOMAINS,
+    CONF_INITIAL_COST_SEK,
+    CONF_INITIAL_ENERGY_KWH,
     CONF_NAME,
     CONF_POWER_ENTITY,
     CONF_PRICE_ENTITY,
     CONF_SURCHARGE_ENTITY,
+    CURRENCY_SEK,
+    DEFAULT_INITIAL_COST_SEK,
+    DEFAULT_INITIAL_ENERGY_KWH,
     DOMAIN,
     ERROR_ENTITY_NOT_FOUND,
     ERROR_INVALID_ENTITY_DOMAIN,
+    ERROR_INVALID_INITIAL_VALUE,
     ERROR_INVALID_NAME,
 )
 
@@ -77,6 +88,23 @@ class _DomainValidatingEntitySelector(EntitySelector):
         return super().__call__(data)
 
 
+class _InitialValueSelector(NumberSelector):
+    """Nummerväljare som överlåter detaljerad värdevalidering till OptionsFlow."""
+
+    def __call__(self, data: Any) -> Any:
+        """Släpper igenom råvärden så att OptionsFlow kan sätta fältspecifika fel.
+
+        Parametrar:
+            data: Råvärde från användarens formulärinmatning.
+
+        Returvärde:
+            Oförändrat värde för vidare validering i _validate_initial_values.
+        """
+        if data is None or isinstance(data, (int, float, str)):
+            return data
+        return super().__call__(data)
+
+
 def _entity_selector(*, allow_empty: bool = False) -> EntitySelector:
     """Skapar en entitetsväljare begränsad till sensor och input_number i UI.
 
@@ -92,11 +120,33 @@ def _entity_selector(*, allow_empty: bool = False) -> EntitySelector:
     )
 
 
-def _build_entity_schema(*, include_name: bool) -> vol.Schema:
+def _initial_number_selector(unit: str) -> NumberSelector:
+    """Skapar en nummerväljare i boxläge för historiskt startvärde.
+
+    Parametrar:
+        unit: Visningsenhet i UI (t.ex. 'kWh' eller 'SEK').
+
+    Returvärde:
+        Konfigurerad NumberSelector-instans.
+    """
+    return _InitialValueSelector(
+        NumberSelectorConfig(
+            min=0.0,
+            step="any",
+            unit_of_measurement=unit,
+            mode=NumberSelectorMode.BOX,
+        )
+    )
+
+
+def _build_entity_schema(
+    *, include_name: bool, include_initial_values: bool = False
+) -> vol.Schema:
     """Bygger formulärschemat för nyinstallation eller ändring av alternativ.
 
     Parametrar:
         include_name: True för ConfigFlow (inkluderar namn), False för OptionsFlow.
+        include_initial_values: True i OptionsFlow för startvärden för energi och kostnad.
 
     Returvärde:
         Voluptuous-schema för formuläret.
@@ -107,6 +157,13 @@ def _build_entity_schema(*, include_name: bool) -> vol.Schema:
     fields[vol.Required(CONF_POWER_ENTITY)] = _entity_selector()
     fields[vol.Required(CONF_PRICE_ENTITY)] = _entity_selector()
     fields[vol.Optional(CONF_SURCHARGE_ENTITY)] = _entity_selector(allow_empty=True)
+    if include_initial_values:
+        fields[
+            vol.Optional(CONF_INITIAL_ENERGY_KWH, default=DEFAULT_INITIAL_ENERGY_KWH)
+        ] = _initial_number_selector(UnitOfEnergy.KILO_WATT_HOUR)
+        fields[
+            vol.Optional(CONF_INITIAL_COST_SEK, default=DEFAULT_INITIAL_COST_SEK)
+        ] = _initial_number_selector(CURRENCY_SEK)
     return vol.Schema(fields)
 
 
@@ -163,14 +220,73 @@ def _validate_entities(
     return errors, cleaned
 
 
+def _parse_non_negative_float(raw_value: Any, default: float) -> float | None:
+    """Tolkar ett startvärde till ett finit icke-negativt flyttal, eller None vid fel.
+
+    Parametrar:
+        raw_value: Råvärde från formuläret (None, sträng, int eller float).
+        default: Standardvärde om fältet lämnats tomt.
+
+    Returvärde:
+        Finit flyttal >= 0.0, eller None om inmatningen är ogiltig.
+    """
+    if raw_value is None:
+        return default
+    if isinstance(raw_value, bool):
+        return None
+    if isinstance(raw_value, str):
+        stripped = raw_value.strip().replace(",", ".")
+        if not stripped:
+            return default
+        try:
+            value = float(stripped)
+        except ValueError:
+            return None
+    elif isinstance(raw_value, (int, float)):
+        value = float(raw_value)
+    else:
+        return None
+
+    if not math.isfinite(value) or value < 0.0:
+        return None
+    return 0.0 if value == 0.0 else value
+
+
+def _validate_initial_values(
+    user_input: dict[str, Any],
+) -> tuple[dict[str, str], dict[str, float]]:
+    """Validerar startvärden för energi och kostnad exklusive moms i OptionsFlow.
+
+    Parametrar:
+        user_input: Användarens inskickade formulärdata.
+
+    Returvärde:
+        En tupel (errors, cleaned) med eventuella fältfel och flyttalsvärden.
+    """
+    errors: dict[str, str] = {}
+    cleaned: dict[str, float] = {}
+
+    for field, default in (
+        (CONF_INITIAL_ENERGY_KWH, DEFAULT_INITIAL_ENERGY_KWH),
+        (CONF_INITIAL_COST_SEK, DEFAULT_INITIAL_COST_SEK),
+    ):
+        parsed = _parse_non_negative_float(user_input.get(field), default)
+        if parsed is None:
+            errors[field] = ERROR_INVALID_INITIAL_VALUE
+        else:
+            cleaned[field] = parsed
+
+    return errors, cleaned
+
+
 def _suggested_values_from_input(user_input: dict[str, Any]) -> dict[str, Any]:
-    """Filtrerar bort tomma valfria fält inför förifyllning vid formulärfel.
+    """Filtrerar bort tomma valfria strängar inför förifyllning vid formulärfel.
 
     Parametrar:
         user_input: Användarens senaste formulärdata.
 
     Returvärde:
-        Ordbok med icke-tomma föreslagna fältvärden.
+        Ordbok med föreslagna fältvärden (behåller numeriska nollvärden).
     """
     return {
         key: value
@@ -180,11 +296,11 @@ def _suggested_values_from_input(user_input: dict[str, Any]) -> dict[str, Any]:
 
 
 def _current_options_with_fallback(config_entry: ConfigEntry) -> dict[str, Any]:
-    """Hämtar aktuella entitetsval från options med säker fallback till data.
+    """Hämtar aktuella inställningar från options med säker fallback till data.
 
     Om options redan har sparats utan surcharge_entity ska fältet inte falla
     tillbaka till ett gammalt värde i entry.data, eftersom användaren aktivt
-    rensade påslagsentiteten.
+    rensade påslagsentiteten. Startvärdena förifylls med aktuellt värde eller 0.0.
 
     Parametrar:
         config_entry: Befintlig konfigurationspost.
@@ -206,7 +322,28 @@ def _current_options_with_fallback(config_entry: ConfigEntry) -> dict[str, Any]:
     else:
         surcharge_entity = data.get(CONF_SURCHARGE_ENTITY)
 
-    suggested: dict[str, Any] = {}
+    raw_initial_energy = options.get(
+        CONF_INITIAL_ENERGY_KWH,
+        data.get(CONF_INITIAL_ENERGY_KWH, DEFAULT_INITIAL_ENERGY_KWH),
+    )
+    raw_initial_cost = options.get(
+        CONF_INITIAL_COST_SEK,
+        data.get(CONF_INITIAL_COST_SEK, DEFAULT_INITIAL_COST_SEK),
+    )
+
+    initial_energy = _parse_non_negative_float(
+        raw_initial_energy, DEFAULT_INITIAL_ENERGY_KWH
+    )
+    initial_cost = _parse_non_negative_float(raw_initial_cost, DEFAULT_INITIAL_COST_SEK)
+
+    suggested: dict[str, Any] = {
+        CONF_INITIAL_ENERGY_KWH: (
+            initial_energy if initial_energy is not None else DEFAULT_INITIAL_ENERGY_KWH
+        ),
+        CONF_INITIAL_COST_SEK: (
+            initial_cost if initial_cost is not None else DEFAULT_INITIAL_COST_SEK
+        ),
+    }
     if power_entity:
         suggested[CONF_POWER_ENTITY] = power_entity
     if price_entity:
@@ -248,7 +385,9 @@ class PowerCostTrackerConfigFlow(ConfigFlow, domain=DOMAIN):
             Formulärresultat vid visning/fel eller skapad ConfigEntry vid giltig indata.
         """
         errors: dict[str, str] = {}
-        base_schema = _build_entity_schema(include_name=True)
+        base_schema = _build_entity_schema(
+            include_name=True, include_initial_values=False
+        )
 
         if user_input is not None:
             name = str(user_input.get(CONF_NAME, "")).strip()
@@ -279,12 +418,12 @@ class PowerCostTrackerConfigFlow(ConfigFlow, domain=DOMAIN):
 
 
 class PowerCostTrackerOptionsFlow(OptionsFlow):
-    """Hanterar byte av källentiteter i efterhand utan att nollställa räknare."""
+    """Hanterar byte av källentiteter och historiska startvärden i efterhand."""
 
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Visar och validerar formuläret för ändring av källentiteter.
+        """Visar och validerar formuläret för källentiteter och startvärden.
 
         Parametrar:
             user_input: Inskickade nya inställningar, eller None vid första visning.
@@ -293,12 +432,20 @@ class PowerCostTrackerOptionsFlow(OptionsFlow):
             Formulärresultat eller sparade alternativ i entry.options.
         """
         errors: dict[str, str] = {}
-        base_schema = _build_entity_schema(include_name=False)
+        base_schema = _build_entity_schema(
+            include_name=False, include_initial_values=True
+        )
 
         if user_input is not None:
-            errors, cleaned_entities = _validate_entities(self.hass, user_input)
+            entity_errors, cleaned_entities = _validate_entities(self.hass, user_input)
+            initial_errors, cleaned_initials = _validate_initial_values(user_input)
+            errors.update(entity_errors)
+            errors.update(initial_errors)
+
             if not errors:
-                return self.async_create_entry(data=cleaned_entities)
+                return self.async_create_entry(
+                    data={**cleaned_entities, **cleaned_initials}
+                )
 
             suggested = _suggested_values_from_input(user_input)
         else:

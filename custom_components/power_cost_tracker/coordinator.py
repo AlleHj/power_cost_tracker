@@ -23,11 +23,16 @@ from homeassistant.helpers.event import (
 from homeassistant.util import dt as dt_util
 
 from .const import (
+    CONF_INITIAL_COST_SEK,
+    CONF_INITIAL_ENERGY_KWH,
     CONF_POWER_ENTITY,
     CONF_PRICE_ENTITY,
     CONF_SURCHARGE_ENTITY,
+    DEFAULT_INITIAL_COST_SEK,
+    DEFAULT_INITIAL_ENERGY_KWH,
     DEFAULT_SURCHARGE_SEK_PER_KWH,
     HEARTBEAT_INTERVAL_SECONDS,
+    VAT_MULTIPLIER,
 )
 
 if TYPE_CHECKING:
@@ -68,6 +73,49 @@ def resolve_source_entities(entry: ConfigEntry) -> tuple[str, str, str | None]:
         else None
     )
     return power_entity, price_entity, surcharge_entity
+
+
+def resolve_initial_values(entry: ConfigEntry) -> tuple[float, float]:
+    """Löser ut konfigurerade startvärden för energi (kWh) och kostnad exkl. moms (SEK).
+
+    Parametrar:
+        entry: Konfigurationsposten för integrationen.
+
+    Returvärde:
+        En tupel (initial_energy_kwh, initial_cost_sek), båda >= 0.0.
+    """
+    options = entry.options
+    data = entry.data
+
+    def _safe_non_negative(raw: object, default: float) -> float:
+        """Tolkar ett lagrat startvärde defensivt till ett finit flyttal >= 0.0."""
+        if isinstance(raw, bool):
+            return default
+        if isinstance(raw, (int, float)):
+            val = float(raw)
+        elif isinstance(raw, str):
+            try:
+                val = float(raw.strip())
+            except ValueError:
+                return default
+        else:
+            return default
+        if not math.isfinite(val) or val < 0.0:
+            return default
+        return 0.0 if val == 0.0 else val
+
+    raw_energy = options.get(
+        CONF_INITIAL_ENERGY_KWH,
+        data.get(CONF_INITIAL_ENERGY_KWH, DEFAULT_INITIAL_ENERGY_KWH),
+    )
+    raw_cost = options.get(
+        CONF_INITIAL_COST_SEK,
+        data.get(CONF_INITIAL_COST_SEK, DEFAULT_INITIAL_COST_SEK),
+    )
+    return (
+        _safe_non_negative(raw_energy, DEFAULT_INITIAL_ENERGY_KWH),
+        _safe_non_negative(raw_cost, DEFAULT_INITIAL_COST_SEK),
+    )
 
 
 def _parse_finite_float(raw_value: str | None) -> float | None:
@@ -160,6 +208,25 @@ def _normalize_price_to_sek_per_kwh(state: State | None) -> float | None:
     return value
 
 
+def _multiply_with_vat(value: float | None) -> float | None:
+    """Multiplicerar ett belopp med momsfaktorn (1.25) med defensiv kontroll.
+
+    Returnerar None om basvärdet saknas eller inte är ett finit flyttal.
+
+    Parametrar:
+        value: Belopp exklusive moms, eller None.
+
+    Returvärde:
+        Belopp inklusive 25 % moms (normaliserat så -0.0 blir 0.0), eller None.
+    """
+    if value is None or not math.isfinite(value):
+        return None
+    incl_vat = value * VAT_MULTIPLIER
+    if not math.isfinite(incl_vat):
+        return None
+    return 0.0 if incl_vat == 0.0 else incl_vat
+
+
 class PowerCostTrackerCoordinator:
     """Koordinator som integrerar och ackumulerar energi (kWh) och elkostnad (SEK)."""
 
@@ -178,16 +245,20 @@ class PowerCostTrackerCoordinator:
             self.surcharge_entity,
         ) = resolve_source_entities(entry)
 
+        self.initial_energy_kwh, self.initial_cost_sek = resolve_initial_values(entry)
         self.last_valid_power_kw: float | None = None
         self.last_valid_total_price: float | None = None
         self.last_update: datetime | None = None
-        self.total_energy_kwh: float = 0.0
-        self.total_cost_sek: float = 0.0
+        self.total_energy_kwh: float = self.initial_energy_kwh
+        self.total_cost_sek: float = self.initial_cost_sek
         self.last_reset: datetime = dt_util.utcnow()
 
         self._listeners: list[Callable[[], None]] = []
         self._unsub_callbacks: list[Callable[[], None]] = []
         self._started: bool = False
+        self._cost_restored: bool = False
+        self._last_reset_restored: bool = False
+        self._suppress_next_reload: bool = False
 
     @property
     def power_kw(self) -> float | None:
@@ -206,6 +277,21 @@ class PowerCostTrackerCoordinator:
             return None
         rate = self.last_valid_power_kw * self.last_valid_total_price
         return 0.0 if rate == 0.0 else rate
+
+    @property
+    def total_cost_incl_vat_sek(self) -> float | None:
+        """Returnerar ackumulerad elkostnad inklusive 25 % moms i SEK, eller None vid ogiltigt basvärde."""
+        return _multiply_with_vat(self.total_cost_sek)
+
+    @property
+    def total_price_incl_vat_sek_per_kwh(self) -> float | None:
+        """Returnerar aktuellt sammanlagt timpris inklusive 25 % moms i SEK/kWh, eller None vid paus."""
+        return _multiply_with_vat(self.last_valid_total_price)
+
+    @property
+    def cost_rate_incl_vat_sek_per_hour(self) -> float | None:
+        """Returnerar aktuell kostnadstakt inklusive 25 % moms i SEK/h, eller None vid paus."""
+        return _multiply_with_vat(self.cost_rate_sek_per_hour)
 
     @callback
     def async_add_listener(
@@ -245,10 +331,47 @@ class PowerCostTrackerCoordinator:
             total_cost_sek: Återställd totalkostnad i SEK.
             last_reset: Återställd UTC-tidsstämpel för senaste nollställning.
         """
+        updated = False
         if math.isfinite(total_cost_sek):
             self.total_cost_sek = total_cost_sek
+            self._cost_restored = True
+            updated = True
         if last_reset is not None:
             self.last_reset = dt_util.as_utc(last_reset)
+            self._last_reset_restored = True
+            updated = True
+        if updated:
+            self._notify_listeners()
+
+    @callback
+    def restore_cost_incl_vat(
+        self, total_cost_incl_vat_sek: float, last_reset: datetime | None = None
+    ) -> None:
+        """Återställer bas-kostnad från momssensorn om primär kostnadssensor saknade cache.
+
+        Används som reservväg vid omstart om bara momssensorn hade ett sparat
+        värde; skriver aldrig över en redan återställd bas-kostnad exkl. moms.
+
+        Parametrar:
+            total_cost_incl_vat_sek: Återställd totalkostnad inklusive 25 % moms.
+            last_reset: Återställd UTC-tidsstämpel för senaste nollställning.
+        """
+        # Skriv endast tillbaka till bas-kostnaden om kostnadssensorn exkl. moms
+        # inte redan återställt ett giltigt värde, så dubbelåterställning undviks.
+        updated = False
+        if not self._cost_restored and math.isfinite(total_cost_incl_vat_sek):
+            base_cost = total_cost_incl_vat_sek / VAT_MULTIPLIER
+            if math.isfinite(base_cost):
+                self.total_cost_sek = 0.0 if base_cost == 0.0 else base_cost
+                self._cost_restored = True
+                updated = True
+        if last_reset is not None and not self._last_reset_restored:
+            self.last_reset = dt_util.as_utc(last_reset)
+            self._last_reset_restored = True
+            updated = True
+        # Notifiera redan registrerade syskonsensorer så deras tillstånd i HA synkroniseras.
+        if updated:
+            self._notify_listeners()
 
     @callback
     def restore_energy(
@@ -260,10 +383,16 @@ class PowerCostTrackerCoordinator:
             total_energy_kwh: Återställd total energi i kWh.
             last_reset: Återställd UTC-tidsstämpel för senaste nollställning.
         """
+        updated = False
         if math.isfinite(total_energy_kwh):
             self.total_energy_kwh = total_energy_kwh
+            updated = True
         if last_reset is not None:
             self.last_reset = dt_util.as_utc(last_reset)
+            self._last_reset_restored = True
+            updated = True
+        if updated:
+            self._notify_listeners()
 
     @callback
     def async_start(self) -> None:
@@ -436,7 +565,7 @@ class PowerCostTrackerCoordinator:
         self._process_update(now=now, is_heartbeat=True)
 
     async def async_reset(self) -> None:
-        """Slutför pågående intervall och nollställer ackumulerad energi och kostnad."""
+        """Slutför pågående intervall och nollställer energi, kostnad samt startvärden."""
         now = dt_util.utcnow()
         # Integrera eventuellt återstående delintervall fram till exakt nollställningsögonblick.
         self._integrate_until(now)
@@ -446,6 +575,76 @@ class PowerCostTrackerCoordinator:
         self.last_valid_total_price = new_total_price
         self.total_energy_kwh = 0.0
         self.total_cost_sek = 0.0
+        self.initial_energy_kwh = 0.0
+        self.initial_cost_sek = 0.0
         self.last_reset = now
         self.last_update = now
         self._notify_listeners()
+
+        # Nollställ även de konfigurerade startvärdena i entry.options så att
+        # inställningsdialogen visar 0.0 efter nollställning utan att ladda om entryn.
+        if self.hass.config_entries.async_get_entry(self.entry.entry_id) is not None:
+            current_opt_energy = self.entry.options.get(
+                CONF_INITIAL_ENERGY_KWH, DEFAULT_INITIAL_ENERGY_KWH
+            )
+            current_opt_cost = self.entry.options.get(
+                CONF_INITIAL_COST_SEK, DEFAULT_INITIAL_COST_SEK
+            )
+            has_nonzero_data = (
+                self.entry.data.get(CONF_INITIAL_ENERGY_KWH, 0.0) != 0.0
+                or self.entry.data.get(CONF_INITIAL_COST_SEK, 0.0) != 0.0
+            )
+            if (
+                current_opt_energy != DEFAULT_INITIAL_ENERGY_KWH
+                or current_opt_cost != DEFAULT_INITIAL_COST_SEK
+                or (
+                    has_nonzero_data
+                    and (
+                        CONF_INITIAL_ENERGY_KWH not in self.entry.options
+                        or CONF_INITIAL_COST_SEK not in self.entry.options
+                    )
+                )
+            ):
+                updated_options = dict(self.entry.options)
+                updated_options[CONF_INITIAL_ENERGY_KWH] = DEFAULT_INITIAL_ENERGY_KWH
+                updated_options[CONF_INITIAL_COST_SEK] = DEFAULT_INITIAL_COST_SEK
+                self._suppress_next_reload = True
+                if not self.hass.config_entries.async_update_entry(
+                    self.entry, options=updated_options
+                ):
+                    self._suppress_next_reload = False
+
+    @callback
+    def apply_initial_values(
+        self, new_initial_energy_kwh: float, new_initial_cost_sek: float
+    ) -> None:
+        """Adderar förändringen i startvärden ovanpå pågående mätning före omladdning.
+
+        Genom att bara lägga till mellanskillnaden (nytt - tidigare startvärde)
+        kan historiska värden läggas in efter påbörjad mätning utan att tidigare
+        uppmätt förbrukning tappas eller dubbelräknas vid framtida ändringar.
+
+        Parametrar:
+            new_initial_energy_kwh: Nytt startvärde för energi i kWh.
+            new_initial_cost_sek: Nytt startvärde för kostnad exkl. moms i SEK.
+        """
+        now = dt_util.utcnow()
+        self._integrate_until(now)
+        self.last_update = now
+
+        delta_energy = new_initial_energy_kwh - self.initial_energy_kwh
+        delta_cost = new_initial_cost_sek - self.initial_cost_sek
+        if delta_energy != 0.0 or delta_cost != 0.0:
+            self.total_energy_kwh += delta_energy
+            self.total_cost_sek += delta_cost
+            self.initial_energy_kwh = new_initial_energy_kwh
+            self.initial_cost_sek = new_initial_cost_sek
+            self._notify_listeners()
+
+    @callback
+    def consume_suppress_reload(self) -> bool:
+        """Returnerar True om pågående options-uppdatering kom från async_reset()."""
+        if self._suppress_next_reload:
+            self._suppress_next_reload = False
+            return True
+        return False
