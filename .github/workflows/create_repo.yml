@@ -1,4 +1,3 @@
-# Version: 2026-12-05 - Mall-workflow för nytt repository med Node 24-kompatibel checkout
 name: Create Repos
 
 on:
@@ -19,7 +18,7 @@ jobs:
     steps:
       # Steg 1: Checka ut nuvarande repo för att komma åt templates och repos.json
       - name: Checka ut nuvarande repo
-        uses: actions/checkout@v6
+        uses: actions/checkout@v4
         with:
           token: ${{ secrets.PAT_TOKEN }} # Krävs för att kunna pusha tillbaka repos.json senare
 

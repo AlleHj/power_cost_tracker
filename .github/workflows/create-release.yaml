@@ -1,4 +1,3 @@
-# Version: 2026-12-05 - Release-workflow med Node 24-kompatibla actions
 name: Create Release (Special)
 
 on:
@@ -17,7 +16,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@v4
         with:
           ref: ${{ github.event.inputs.branch }}
           token: ${{ secrets.PAT_TOKEN }} # <--- FIX: Måste vara PAT för att pusha till main
@@ -67,7 +66,7 @@ jobs:
           echo "ZIP_NAME=${DIR_NAME}_${{ steps.bump.outputs.version }}.zip" >> $GITHUB_ENV
 
       - name: GitHub Release
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@v1
         with:
           tag_name: ${{ steps.bump.outputs.version }}
           name: Release ${{ steps.bump.outputs.version }}
