@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from unittest.mock import MagicMock, patch
 
 import pytest
 from freezegun.api import FrozenDateTimeFactory
@@ -916,3 +917,29 @@ async def test_restore_with_existing_initial_options_does_not_double_count(
     assert float(hass.states.get(energy_ent.entity_id).state) == pytest.approx(115.0)  # type: ignore[union-attr]
     assert float(hass.states.get(cost_ent.entity_id).state) == pytest.approx(230.0)  # type: ignore[union-attr]
     assert float(hass.states.get(cost_vat_ent.entity_id).state) == pytest.approx(287.5)  # type: ignore[union-attr]
+
+
+def test_ha_compat_restore_cache_delegates_to_plugin_when_legacy(
+    hass: HomeAssistant,
+) -> None:
+    """Verifierar att ha_compat faller tillbaka till plugin-hjälparen på stabil HA."""
+    from tests import ha_compat
+
+    legacy_data = MagicMock(spec=["last_states"])
+    sample_state = State("sensor.example", "12.3")
+    with (
+        patch.object(ha_compat.rs, "async_get", return_value=legacy_data),
+        patch.object(ha_compat, "_plugin_mock_restore_cache") as mock_legacy,
+        patch.object(
+            ha_compat, "_plugin_mock_restore_cache_with_extra_data"
+        ) as mock_legacy_extra,
+    ):
+        ha_compat.mock_restore_cache(hass, [sample_state])
+        ha_compat.mock_restore_cache_with_extra_data(
+            hass, [(sample_state, {"native_value": 12.3})]
+        )
+
+    mock_legacy.assert_called_once_with(hass, [sample_state])
+    mock_legacy_extra.assert_called_once_with(
+        hass, [(sample_state, {"native_value": 12.3})]
+    )
