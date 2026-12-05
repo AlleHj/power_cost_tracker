@@ -1,3 +1,4 @@
+# Version: 2026-12-05 - Automatisk patch-ökning med Node 24-kompatibel checkout
 name: Auto Bump Patch (z++)
 
 on:
@@ -16,7 +17,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           token: ${{ secrets.PAT_TOKEN }} # <--- FIX: Krävs för att pusha commiten
           fetch-depth: 0

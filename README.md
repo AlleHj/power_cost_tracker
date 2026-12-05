@@ -1,3 +1,75 @@
 ![Version](https://img.shields.io/badge/version-0.0.0-blue.svg)
 ![Home Assistant](https://img.shields.io/badge/home%20assistant-component-orange.svg)
 
+# Power Cost Tracker
+
+**Power Cost Tracker** är en anpassad hjälparintegration (*helper*) för Home Assistant som i realtid beräknar och summerar både **energiförbrukning (kWh)** och **löpande elkostnad (SEK)** för valfri apparat eller mätpunkt i hemmet.
+
+Genom att kombinera en effektsensor med en dynamisk elprissensor (och eventuellt ett påslag för t.ex. nätavgift och skatt) räknas kostnaden ut löpande över tid och grupperas som en egen enhet i Home Assistant.
+
+---
+
+## Funktioner
+
+- **Enkel installation i gränssnittet:** Konfigureras helt via Home Assistants UI (ingen YAML krävs). Skapa så många instanser du vill, t.ex. en för torktumlaren och en för billaddaren.
+- **Byt sensorer utan att tappa historik:** Via **Konfigurera** på en befintlig enhet kan du när som helst byta effekt-, elpris- eller påslagsentitet utan att nollställa räknarna.
+- **Automatisk enhetsomvandling:**
+  - **Effekt:** Stödjer både `W` och `kW` (hämtat från `sensor` eller `input_number`).
+  - **Elpris & påslag:** Stödjer både `SEK/kWh` (`kr/kWh`) och `öre/kWh` (t.ex. `sensor` eller `input_number`).
+- **Exakt beräkning med 60-sekunderspuls:** Beräknar energi och kostnad vid varje ändring av effekt eller pris samt var 60:e sekund när effekten inte är noll. Vid `0 W` pausas onödiga skrivningar för att skona databasen.
+- **Stöd för negativa priser och solelexport:** Hanterar både negativa elpriser och negativ effekt utan konstgjorda spärrar.
+- **Säker vid omstart och avbrott:** Sparar exakta värden över omstarter (`RestoreSensor`) och pausar beräkningen säkert om en källsensor tillfälligt blir `unavailable` eller `unknown`.
+
+---
+
+## Skapade entiteter per enhet
+
+För varje instans skapas en enhet med tre entiteter:
+
+| Entitet | Beskrivning | Enhet |
+| :--- | :--- | :--- |
+| `sensor.<namn>_kostnad` | Ackumulerad elkostnad sedan senaste nollställning (visas med 2 decimaler). Innehåller attributen `total_price_sek_per_kwh`, `cost_rate_sek_per_hour` och `last_reset`. | `SEK` |
+| `sensor.<namn>_energi` | Ackumulerad energiförbrukning sedan senaste nollställning (visas med 3 decimaler). Innehåller attributen `power_kw` och `last_reset`. | `kWh` |
+| `button.<namn>_nollstall` | Tryckknapp som räknar klart fram till tryckögonblicket och sedan nollställer både kostnads- och energisensorn. | — |
+
+---
+
+## Installation
+
+### Via HACS (anpassat arkiv)
+
+1. Öppna **HACS** i Home Assistant.
+2. Klicka på menyn uppe till höger och välj **Anpassade arkiv** (*Custom repositories*).
+3. Lägg till `https://github.com/AlleHj/power_cost_tracker` med kategorin **Integration**.
+4. Ladda ner **Power Cost Tracker** och starta om Home Assistant.
+
+### Manuell installation
+
+1. Kopiera mappen `custom_components/power_cost_tracker` till din Home Assistant-konfigurations mapp `config/custom_components/power_cost_tracker`.
+2. Starta om Home Assistant.
+
+---
+
+## Kom igång
+
+1. Gå till **Inställningar → Enheter och tjänster → Lägg till integrering**.
+2. Sök efter **Power Cost Tracker**.
+3. Fyll i fälten:
+   - **Namn:** Visningsnamn för enheten (t.ex. `Torktumlare`).
+   - **Effektentitet:** Sensor eller `input_number` som visar aktuell effekt (`W` eller `kW`).
+   - **Elprisentitet:** Sensor eller `input_number` som visar aktuellt elpris (`SEK/kWh`, `kr/kWh` eller `öre/kWh`).
+   - **Påslagsentitet *(valfri)*:** Separat sensor eller `input_number` för nätavgift, elskatt eller påslag. Lämnas tom om inget påslag ska läggas till.
+
+---
+
+## Nollställa via automation (`power_cost_tracker.reset`)
+
+Utöver nollställningsknappen finns tjänsten **`power_cost_tracker.reset`** som kan anropas från automationer och skript – till exempel när tvättmaskinen är klar eller vid månadsskifte.
+
+Du kan rikta åtgärden mot en specifik **entitet**, en **enhet** eller ett helt **område/rum** (*Area*):
+
+```yaml
+action: power_cost_tracker.reset
+target:
+  device_id: <din_enhets_id>
+```
