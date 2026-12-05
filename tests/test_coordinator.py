@@ -1,0 +1,816 @@
+# Version: 2026-12-05 - Enhetstester för beräkningsmotor och livscykel (Task 3 / AC-5, AC-6, AC-7, AC-8, AC-12, AC-14)
+"""Tests for Power Cost Tracker coordinator and integration lifecycle."""
+
+from __future__ import annotations
+
+import logging
+from datetime import UTC, datetime, timedelta
+from unittest.mock import patch
+
+import pytest
+from freezegun.api import FrozenDateTimeFactory
+from homeassistant.config_entries import ConfigEntryState
+from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
+from homeassistant.util import dt as dt_util
+from pytest_homeassistant.common import (
+    MockConfigEntry,
+    async_fire_time_changed_exact,
+)
+
+from custom_components.power_cost_tracker.const import (
+    CONF_NAME,
+    CONF_POWER_ENTITY,
+    CONF_PRICE_ENTITY,
+    CONF_SURCHARGE_ENTITY,
+    DOMAIN,
+    SERVICE_RESET,
+)
+from custom_components.power_cost_tracker.coordinator import (
+    PowerCostTrackerCoordinator,
+    resolve_source_entities,
+)
+
+
+def _set_sources(
+    hass: HomeAssistant,
+    *,
+    power: str = "1500",
+    power_unit: str | None = "W",
+    price: str = "1.20",
+    price_unit: str | None = "SEK/kWh",
+    surcharge: str | None = "0.30",
+    surcharge_unit: str | None = "SEK/kWh",
+) -> None:
+    """Set default source entity states in Home Assistant."""
+    power_attrs = {"unit_of_measurement": power_unit} if power_unit is not None else {}
+    price_attrs = {"unit_of_measurement": price_unit} if price_unit is not None else {}
+    hass.states.async_set("sensor.test_power", power, power_attrs)
+    hass.states.async_set("sensor.test_price", price, price_attrs)
+    if surcharge is not None:
+        surcharge_attrs = (
+            {"unit_of_measurement": surcharge_unit}
+            if surcharge_unit is not None
+            else {}
+        )
+        hass.states.async_set("sensor.test_surcharge", surcharge, surcharge_attrs)
+
+
+def _create_entry(
+    *,
+    with_surcharge: bool = True,
+    options: dict[str, str] | None = None,
+) -> MockConfigEntry:
+    """Create a MockConfigEntry for power_cost_tracker."""
+    data = {
+        CONF_NAME: "Testmätare",
+        CONF_POWER_ENTITY: "sensor.test_power",
+        CONF_PRICE_ENTITY: "sensor.test_price",
+    }
+    if with_surcharge:
+        data[CONF_SURCHARGE_ENTITY] = "sensor.test_surcharge"
+    return MockConfigEntry(
+        domain=DOMAIN,
+        title="Testmätare",
+        data=data,
+        options=options or {},
+    )
+
+
+async def _setup_entry(
+    hass: HomeAssistant, entry: MockConfigEntry
+) -> PowerCostTrackerCoordinator:
+    """Add entry to hass, set it up, and return its typed runtime_data coordinator."""
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    assert entry.state is ConfigEntryState.LOADED
+    assert isinstance(entry.runtime_data, PowerCostTrackerCoordinator)
+    return entry.runtime_data
+
+
+async def test_setup_initializes_runtime_data_and_skips_downtime_jump(
+    hass: HomeAssistant,
+    enable_custom_integrations_for_test: None,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Verify runtime_data setup, initial read without prior integration, and idempotency."""
+    freezer.move_to("2026-12-05T10:00:00+00:00")
+    _set_sources(hass, power="1500", price="1.20", surcharge="0.30")
+    entry = _create_entry()
+
+    coordinator = await _setup_entry(hass, entry)
+
+    assert coordinator.power_kw == pytest.approx(1.5)
+    assert coordinator.total_price_sek_per_kwh == pytest.approx(1.5)
+    assert coordinator.cost_rate_sek_per_hour == pytest.approx(2.25)
+    assert coordinator.total_energy_kwh == 0.0
+    assert coordinator.total_cost_sek == 0.0
+    assert coordinator.last_update == datetime(2026, 12, 5, 10, 0, 0, tzinfo=UTC)
+
+    # Calling async_start() again must not duplicate listeners or timers.
+    unsub_count = len(coordinator._unsub_callbacks)
+    coordinator.async_start()
+    assert len(coordinator._unsub_callbacks) == unsub_count
+
+
+async def test_left_riemann_integration_on_power_price_and_surcharge_changes(
+    hass: HomeAssistant,
+    enable_custom_integrations_for_test: None,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Verify AC-5 left Riemann sum across power, price, and surcharge transitions."""
+    freezer.move_to("2026-12-05T10:00:00+00:00")
+    _set_sources(hass, power="1500", price="1.20", surcharge="0.30")
+    entry = _create_entry()
+    coordinator = await _setup_entry(hass, entry)
+
+    notifications = 0
+
+    def _on_update() -> None:
+        nonlocal notifications
+        notifications += 1
+
+    remove_listener = coordinator.async_add_listener(_on_update)
+
+    # +15 s at 1.5 kW, 1.50 SEK/kWh -> power changes to 600 W
+    freezer.tick(timedelta(seconds=15))
+    hass.states.async_set("sensor.test_power", "600", {"unit_of_measurement": "W"})
+    await hass.async_block_till_done()
+
+    e1 = 1.5 * (15.0 / 3600.0)
+    c1 = e1 * 1.50
+    assert coordinator.total_energy_kwh == pytest.approx(e1)
+    assert coordinator.total_cost_sek == pytest.approx(c1)
+    assert coordinator.power_kw == pytest.approx(0.6)
+    assert coordinator.cost_rate_sek_per_hour == pytest.approx(0.90)
+    assert notifications == 1
+
+    # +15 s at 0.6 kW, 1.50 SEK/kWh -> price changes to 2.00 SEK/kWh (total elapsed: 30 s < 60 s)
+    freezer.tick(timedelta(seconds=15))
+    hass.states.async_set(
+        "sensor.test_price", "2.00", {"unit_of_measurement": "SEK/kWh"}
+    )
+    await hass.async_block_till_done()
+
+    e2 = e1 + 0.6 * (15.0 / 3600.0)
+    c2 = c1 + (0.6 * (15.0 / 3600.0)) * 1.50
+    assert coordinator.total_energy_kwh == pytest.approx(e2)
+    assert coordinator.total_cost_sek == pytest.approx(c2)
+    assert coordinator.total_price_sek_per_kwh == pytest.approx(2.30)
+    assert coordinator.cost_rate_sek_per_hour == pytest.approx(1.38)
+    assert notifications == 2
+
+    # +20 s at 0.6 kW, 2.30 SEK/kWh -> surcharge changes to 0.50 SEK/kWh (total elapsed: 50 s < 60 s)
+    freezer.tick(timedelta(seconds=20))
+    hass.states.async_set(
+        "sensor.test_surcharge", "0.50", {"unit_of_measurement": "SEK/kWh"}
+    )
+    await hass.async_block_till_done()
+
+    e3 = e2 + 0.6 * (20.0 / 3600.0)
+    c3 = c2 + (0.6 * (20.0 / 3600.0)) * 2.30
+    assert coordinator.total_energy_kwh == pytest.approx(e3)
+    assert coordinator.total_cost_sek == pytest.approx(c3)
+    assert coordinator.total_price_sek_per_kwh == pytest.approx(2.50)
+    assert coordinator.cost_rate_sek_per_hour == pytest.approx(1.50)
+    assert notifications == 3
+
+    # Removing listener stops callbacks (and repeated removal is a no-op).
+    remove_listener()
+    remove_listener()
+
+    freezer.tick(timedelta(seconds=5))
+    hass.states.async_set("sensor.test_power", "1234", {"unit_of_measurement": "W"})
+    await hass.async_block_till_done()
+
+    expected_energy = e3 + 0.6 * (5.0 / 3600.0)
+    expected_cost = c3 + (0.6 * (5.0 / 3600.0)) * 2.50
+    assert coordinator.total_energy_kwh == expected_energy
+    assert coordinator.total_cost_sek == expected_cost
+    assert notifications == 3
+
+
+async def test_float_precision_retained_without_intermediate_rounding(
+    hass: HomeAssistant,
+    enable_custom_integrations_for_test: None,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Verify AC-5 full internal float precision without rounding between intervals."""
+    freezer.move_to("2026-12-05T10:00:00+00:00")
+    _set_sources(hass, power="333", price="1.111", surcharge=None)
+    entry = _create_entry(with_surcharge=False)
+    coordinator = await _setup_entry(hass, entry)
+
+    expected_energy = 0.0
+    expected_cost = 0.0
+    for step_power, step_price in (
+        ("333", "1.111"),
+        ("777", "2.222"),
+        ("111", "0.333"),
+    ):
+        prev_power_kw = coordinator.power_kw
+        prev_price = coordinator.total_price_sek_per_kwh
+        assert prev_power_kw is not None and prev_price is not None
+
+        freezer.tick(timedelta(seconds=7))
+        delta_e = prev_power_kw * (7.0 / 3600.0)
+        expected_energy += delta_e
+        expected_cost += delta_e * prev_price
+
+        hass.states.async_set(
+            "sensor.test_power", step_power, {"unit_of_measurement": "W"}
+        )
+        hass.states.async_set(
+            "sensor.test_price", step_price, {"unit_of_measurement": "SEK/kWh"}
+        )
+        await hass.async_block_till_done()
+
+    # Second set above runs two separate updates at identical timestamp (dt=0 for price update)
+    assert coordinator.total_energy_kwh == pytest.approx(expected_energy, rel=1e-12)
+    assert coordinator.total_cost_sek == pytest.approx(expected_cost, rel=1e-12)
+
+
+async def test_heartbeat_updates_when_nonzero_and_pauses_writes_at_zero_power(
+    hass: HomeAssistant,
+    enable_custom_integrations_for_test: None,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Verify AC-6 60s heartbeat updates when P != 0 and suppresses unchanged 0 W writes."""
+    freezer.move_to("2026-12-05T10:00:00+00:00")
+    _set_sources(hass, power="1200", price="2.00", surcharge=None)
+    entry = _create_entry(with_surcharge=False)
+    coordinator = await _setup_entry(hass, entry)
+
+    notifications = 0
+
+    def _on_update() -> None:
+        nonlocal notifications
+        notifications += 1
+
+    coordinator.async_add_listener(_on_update)
+
+    # First heartbeat after 61s (> 60s + HA random microsecond jitter)
+    freezer.tick(timedelta(seconds=61))
+    async_fire_time_changed_exact(hass, dt_util.utcnow())
+    await hass.async_block_till_done()
+
+    expected_energy = 1.2 * (61.0 / 3600.0)
+    expected_cost = expected_energy * 2.0
+    assert coordinator.total_energy_kwh == pytest.approx(expected_energy)
+    assert coordinator.total_cost_sek == pytest.approx(expected_cost)
+    assert notifications == 1
+
+    # Second heartbeat after another 61s while P != 0
+    freezer.tick(timedelta(seconds=61))
+    async_fire_time_changed_exact(hass, dt_util.utcnow())
+    await hass.async_block_till_done()
+
+    expected_energy += 1.2 * (61.0 / 3600.0)
+    expected_cost += (1.2 * (61.0 / 3600.0)) * 2.0
+    assert coordinator.total_energy_kwh == pytest.approx(expected_energy)
+    assert coordinator.total_cost_sek == pytest.approx(expected_cost)
+    assert notifications == 2
+
+    # Transition to 0 W after 30s: final interval integrated, notified ONCE
+    freezer.tick(timedelta(seconds=30))
+    hass.states.async_set("sensor.test_power", "0", {"unit_of_measurement": "W"})
+    await hass.async_block_till_done()
+
+    expected_energy += 1.2 * (30.0 / 3600.0)
+    expected_cost += (1.2 * (30.0 / 3600.0)) * 2.0
+    assert coordinator.total_energy_kwh == pytest.approx(expected_energy)
+    assert coordinator.total_cost_sek == pytest.approx(expected_cost)
+    assert coordinator.power_kw == 0.0
+    assert coordinator.cost_rate_sek_per_hour == 0.0
+    assert notifications == 3
+
+    # Subsequent heartbeats at 0 W must NOT trigger redundant notifications
+    for _ in range(3):
+        freezer.tick(timedelta(seconds=61))
+        async_fire_time_changed_exact(hass, dt_util.utcnow())
+        await hass.async_block_till_done()
+
+    assert coordinator.total_energy_kwh == pytest.approx(expected_energy)
+    assert coordinator.total_cost_sek == pytest.approx(expected_cost)
+    assert notifications == 3
+
+    # Price change at 0 W notifies once so total_price_sek_per_kwh updates,
+    # whereas an attribute-only update with unchanged price does not notify.
+    freezer.tick(timedelta(seconds=10))
+    hass.states.async_set(
+        "sensor.test_price", "3.00", {"unit_of_measurement": "SEK/kWh"}
+    )
+    await hass.async_block_till_done()
+    assert coordinator.total_price_sek_per_kwh == pytest.approx(3.0)
+    assert coordinator.cost_rate_sek_per_hour == 0.0
+    assert notifications == 4
+
+    freezer.tick(timedelta(seconds=10))
+    hass.states.async_set(
+        "sensor.test_price",
+        "3.00",
+        {"unit_of_measurement": "SEK/kWh", "note": "same_price"},
+    )
+    await hass.async_block_till_done()
+    assert notifications == 4
+
+    # Transition back from 0 W to active load notifies immediately
+    freezer.tick(timedelta(seconds=10))
+    hass.states.async_set("sensor.test_power", "500", {"unit_of_measurement": "W"})
+    await hass.async_block_till_done()
+    assert coordinator.power_kw == pytest.approx(0.5)
+    assert coordinator.cost_rate_sek_per_hour == pytest.approx(1.5)
+    assert notifications == 5
+
+
+@pytest.mark.parametrize(
+    ("power_val", "power_unit", "expected_kw"),
+    [
+        ("2500", "W", 2.5),
+        ("2500", "w", 2.5),
+        ("2.5", "kW", 2.5),
+        ("2.5", "kw", 2.5),
+        ("2.5", "KW", 2.5),
+        ("1500", None, 1.5),
+        ("1500", "", 1.5),
+        ("1500", "   ", 1.5),
+    ],
+)
+async def test_unit_normalization_power(
+    hass: HomeAssistant,
+    enable_custom_integrations_for_test: None,
+    power_val: str,
+    power_unit: str | None,
+    expected_kw: float,
+) -> None:
+    """Verify AC-7 power unit normalization for W, kW, and unitless sensors."""
+    _set_sources(
+        hass,
+        power=power_val,
+        power_unit=power_unit,
+        price="1.0",
+        price_unit="SEK/kWh",
+        surcharge=None,
+    )
+    entry = _create_entry(with_surcharge=False)
+    coordinator = await _setup_entry(hass, entry)
+
+    assert coordinator.power_kw == pytest.approx(expected_kw)
+
+
+async def test_unknown_power_unit_logs_warning_and_pauses(
+    hass: HomeAssistant,
+    enable_custom_integrations_for_test: None,
+    freezer: FrozenDateTimeFactory,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Verify AC-7 unknown power unit (e.g. 'A') logs warning and pauses integration."""
+    freezer.move_to("2026-12-05T10:00:00+00:00")
+    _set_sources(hass, power="1000", power_unit="W", price="2.0", surcharge=None)
+    entry = _create_entry(with_surcharge=False)
+    coordinator = await _setup_entry(hass, entry)
+
+    freezer.tick(timedelta(minutes=30))
+    with caplog.at_level(logging.WARNING):
+        hass.states.async_set("sensor.test_power", "10", {"unit_of_measurement": "A"})
+        await hass.async_block_till_done()
+
+    assert "Unsupported power unit 'A'" in caplog.text
+    assert coordinator.total_energy_kwh == pytest.approx(0.5)
+    assert coordinator.total_cost_sek == pytest.approx(1.0)
+    assert coordinator.power_kw is None
+    assert coordinator.total_price_sek_per_kwh is None
+    assert coordinator.cost_rate_sek_per_hour is None
+
+
+@pytest.mark.parametrize(
+    ("price_val", "price_unit", "surcharge_val", "surcharge_unit", "expected_total"),
+    [
+        ("145", "öre/kWh", "45", "öre/kWh", 1.90),
+        ("145", "ore/kWh", "45", "ore/kWh", 1.90),
+        ("145", "ÖRE/kWh", "45", "c/kWh", 1.90),
+        ("1.45", "SEK/kWh", "0.45", "kr/kWh", 1.90),
+        ("1.45", None, "0.45", "", 1.90),
+        ("1.45", "SEK/kWh", None, None, 1.45),
+    ],
+)
+async def test_unit_normalization_price_and_surcharge(
+    hass: HomeAssistant,
+    enable_custom_integrations_for_test: None,
+    price_val: str,
+    price_unit: str | None,
+    surcharge_val: str | None,
+    surcharge_unit: str | None,
+    expected_total: float,
+) -> None:
+    """Verify AC-7 price and surcharge normalization for öre/ore/c/SEK/kr/unitless."""
+    _set_sources(
+        hass,
+        power="1000",
+        power_unit="W",
+        price=price_val,
+        price_unit=price_unit,
+        surcharge=surcharge_val,
+        surcharge_unit=surcharge_unit,
+    )
+    entry = _create_entry(with_surcharge=surcharge_val is not None)
+    coordinator = await _setup_entry(hass, entry)
+
+    assert coordinator.total_price_sek_per_kwh == pytest.approx(expected_total)
+
+
+async def test_negative_total_price_decreases_accumulated_cost(
+    hass: HomeAssistant,
+    enable_custom_integrations_for_test: None,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Verify AC-8 negative total price reduces accumulated cost when consuming power."""
+    freezer.move_to("2026-12-05T10:00:00+00:00")
+    _set_sources(hass, power="2000", price="1.00", surcharge="0.20")
+    entry = _create_entry()
+    coordinator = await _setup_entry(hass, entry)
+
+    # +1 hour at 2.0 kW, 1.20 SEK/kWh -> 2.0 kWh, 2.40 SEK
+    freezer.tick(timedelta(hours=1))
+    hass.states.async_set(
+        "sensor.test_price", "-0.70", {"unit_of_measurement": "SEK/kWh"}
+    )
+    await hass.async_block_till_done()
+
+    assert coordinator.total_energy_kwh == pytest.approx(2.0)
+    assert coordinator.total_cost_sek == pytest.approx(2.40)
+    assert coordinator.total_price_sek_per_kwh == pytest.approx(-0.50)
+    assert coordinator.cost_rate_sek_per_hour == pytest.approx(-1.00)
+
+    # +1 hour at 2.0 kW, -0.50 SEK/kWh -> +2.0 kWh, -1.00 SEK
+    freezer.tick(timedelta(hours=1))
+    hass.states.async_set("sensor.test_power", "0", {"unit_of_measurement": "W"})
+    await hass.async_block_till_done()
+
+    assert coordinator.total_energy_kwh == pytest.approx(4.0)
+    assert coordinator.total_cost_sek == pytest.approx(1.40)
+
+
+async def test_negative_power_decreases_energy_and_cost_proportionally(
+    hass: HomeAssistant,
+    enable_custom_integrations_for_test: None,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Verify AC-8 negative power (solar export) decreases both energy and cost."""
+    freezer.move_to("2026-12-05T10:00:00+00:00")
+    _set_sources(hass, power="2000", price="2.00", surcharge=None)
+    entry = _create_entry(with_surcharge=False)
+    coordinator = await _setup_entry(hass, entry)
+
+    # +1 hour consuming 2.0 kW at 2.00 SEK/kWh -> 2.0 kWh, 4.00 SEK
+    freezer.tick(timedelta(hours=1))
+    hass.states.async_set("sensor.test_power", "-1500", {"unit_of_measurement": "W"})
+    await hass.async_block_till_done()
+
+    assert coordinator.total_energy_kwh == pytest.approx(2.0)
+    assert coordinator.total_cost_sek == pytest.approx(4.0)
+    assert coordinator.power_kw == pytest.approx(-1.5)
+    assert coordinator.cost_rate_sek_per_hour == pytest.approx(-3.0)
+
+    # +1 hour exporting 1.5 kW at 2.00 SEK/kWh -> -1.5 kWh, -3.00 SEK
+    freezer.tick(timedelta(hours=1))
+    hass.states.async_set("sensor.test_power", "0", {"unit_of_measurement": "W"})
+    await hass.async_block_till_done()
+
+    assert coordinator.total_energy_kwh == pytest.approx(0.5)
+    assert coordinator.total_cost_sek == pytest.approx(1.0)
+
+
+@pytest.mark.parametrize(
+    "invalid_state",
+    [STATE_UNAVAILABLE, STATE_UNKNOWN, "", "   ", "abc", "NaN", "inf", "-inf"],
+)
+@pytest.mark.parametrize(
+    "broken_entity",
+    ["sensor.test_power", "sensor.test_price", "sensor.test_surcharge"],
+)
+async def test_defensive_handling_of_invalid_or_unavailable_sources(
+    hass: HomeAssistant,
+    enable_custom_integrations_for_test: None,
+    freezer: FrozenDateTimeFactory,
+    invalid_state: str,
+    broken_entity: str,
+) -> None:
+    """Verify AC-12 finalizes up to outage, pauses without downtime jump, and recovers."""
+    freezer.move_to("2026-12-05T10:00:00+00:00")
+    _set_sources(hass, power="1000", price="1.50", surcharge="0.50")
+    entry = _create_entry()
+    coordinator = await _setup_entry(hass, entry)
+
+    notifications = 0
+
+    def _on_update() -> None:
+        nonlocal notifications
+        notifications += 1
+
+    coordinator.async_add_listener(_on_update)
+
+    # Run 30 min valid -> 0.5 kWh, 1.0 SEK, then source becomes invalid.
+    freezer.tick(timedelta(minutes=30))
+    hass.states.async_set(broken_entity, invalid_state, {"unit_of_measurement": "W"})
+    await hass.async_block_till_done()
+
+    assert coordinator.total_energy_kwh == pytest.approx(0.5)
+    assert coordinator.total_cost_sek == pytest.approx(1.0)
+    assert coordinator.power_kw is None
+    assert coordinator.total_price_sek_per_kwh is None
+    assert coordinator.cost_rate_sek_per_hour is None
+    assert notifications == 1
+
+    # During 2 hours of downtime (including heartbeats), no integration or extra notify occurs.
+    for _ in range(2):
+        freezer.tick(timedelta(hours=1))
+        async_fire_time_changed_exact(hass, dt_util.utcnow())
+        await hass.async_block_till_done()
+
+    assert coordinator.total_energy_kwh == pytest.approx(0.5)
+    assert coordinator.total_cost_sek == pytest.approx(1.0)
+    assert notifications == 1
+
+    # Restore valid state: no jump for the 2-hour downtime.
+    if broken_entity == "sensor.test_power":
+        hass.states.async_set(broken_entity, "2000", {"unit_of_measurement": "W"})
+    elif broken_entity == "sensor.test_price":
+        hass.states.async_set(broken_entity, "1.50", {"unit_of_measurement": "SEK/kWh"})
+    else:
+        hass.states.async_set(broken_entity, "0.50", {"unit_of_measurement": "SEK/kWh"})
+    await hass.async_block_till_done()
+
+    assert coordinator.total_energy_kwh == pytest.approx(0.5)
+    assert coordinator.total_cost_sek == pytest.approx(1.0)
+    assert coordinator.power_kw is not None
+    assert coordinator.total_price_sek_per_kwh == pytest.approx(2.0)
+    assert notifications == 2
+
+    # Next 30 min integrates cleanly from recovery moment.
+    freezer.tick(timedelta(minutes=30))
+    hass.states.async_set("sensor.test_power", "0", {"unit_of_measurement": "W"})
+    await hass.async_block_till_done()
+
+    expected_power = 2.0 if broken_entity == "sensor.test_power" else 1.0
+    expected_energy = 0.5 + expected_power * 0.5
+    expected_cost = 1.0 + (expected_power * 0.5) * 2.0
+    assert coordinator.total_energy_kwh == pytest.approx(expected_energy)
+    assert coordinator.total_cost_sek == pytest.approx(expected_cost)
+
+
+async def test_missing_state_object_and_price_overflow_pause_safely(
+    hass: HomeAssistant,
+    enable_custom_integrations_for_test: None,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Verify None state objects and infinite total_price overflow pause integration."""
+    freezer.move_to("2026-12-05T10:00:00+00:00")
+    _set_sources(hass, power="1000", price="1.0", surcharge="1.0")
+    entry = _create_entry()
+    coordinator = await _setup_entry(hass, entry)
+
+    # Overflow total_price = 1e308 + 1e308 -> inf
+    freezer.tick(timedelta(minutes=30))
+    hass.states.async_set(
+        "sensor.test_price", "1e308", {"unit_of_measurement": "SEK/kWh"}
+    )
+    await hass.async_block_till_done()
+    assert coordinator.total_price_sek_per_kwh == pytest.approx(1e308)
+
+    hass.states.async_set(
+        "sensor.test_surcharge", "1e308", {"unit_of_measurement": "SEK/kWh"}
+    )
+    await hass.async_block_till_done()
+    assert coordinator.power_kw is None
+    assert coordinator.total_price_sek_per_kwh is None
+
+    # Removing an entity (state is None) also stays paused cleanly
+    hass.states.async_remove("sensor.test_price")
+    hass.states.async_remove("sensor.test_surcharge")
+    hass.states.async_remove("sensor.test_power")
+    await hass.async_block_till_done()
+    assert coordinator.power_kw is None
+    assert coordinator.total_price_sek_per_kwh is None
+
+
+async def test_async_reset_and_restore_helpers(
+    hass: HomeAssistant,
+    enable_custom_integrations_for_test: None,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Verify async_reset finalizes interval and resets counters, plus restore helpers."""
+    freezer.move_to("2026-12-05T10:00:00+00:00")
+    _set_sources(hass, power="2000", price="1.50", surcharge=None)
+    entry = _create_entry(with_surcharge=False)
+    coordinator = await _setup_entry(hass, entry)
+
+    # Restore valid and invalid values
+    restored_reset = datetime(2026, 12, 1, 8, 0, 0, tzinfo=UTC)
+    coordinator.restore_cost(12.345, restored_reset)
+    coordinator.restore_energy(6.789, restored_reset)
+    coordinator.restore_cost(float("nan"))
+    coordinator.restore_energy(float("inf"))
+    assert coordinator.total_cost_sek == 12.345
+    assert coordinator.total_energy_kwh == 6.789
+    assert coordinator.last_reset == restored_reset
+
+    # Advance 15 min, then reset
+    freezer.tick(timedelta(minutes=15))
+    await coordinator.async_reset()
+
+    assert coordinator.total_energy_kwh == 0.0
+    assert coordinator.total_cost_sek == 0.0
+    assert coordinator.last_reset == datetime(2026, 12, 5, 10, 15, 0, tzinfo=UTC)
+    assert coordinator.last_update == datetime(2026, 12, 5, 10, 15, 0, tzinfo=UTC)
+    assert coordinator.power_kw == pytest.approx(2.0)
+
+    # Advance 30 min after reset -> only post-reset energy/cost accumulated
+    freezer.tick(timedelta(minutes=30))
+    hass.states.async_set("sensor.test_power", "0", {"unit_of_measurement": "W"})
+    await hass.async_block_till_done()
+
+    assert coordinator.total_energy_kwh == pytest.approx(1.0)
+    assert coordinator.total_cost_sek == pytest.approx(1.50)
+
+
+async def test_reset_service_registered_and_targets_entry_without_duplicates(
+    hass: HomeAssistant,
+    enable_custom_integrations_for_test: None,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Verify power_cost_tracker.reset service resets targeted loaded entries once."""
+    freezer.move_to("2026-12-05T10:00:00+00:00")
+    _set_sources(hass, power="2000", price="2.00", surcharge=None)
+    entry = _create_entry(with_surcharge=False)
+    coordinator = await _setup_entry(hass, entry)
+
+    assert hass.services.has_service(DOMAIN, SERVICE_RESET)
+
+    dev_reg = dr.async_get(hass)
+    ent_reg = er.async_get(hass)
+    device = dev_reg.async_get_or_create(
+        config_entry_id=entry.entry_id,
+        identifiers={(DOMAIN, entry.entry_id)},
+        name="Testmätare",
+    )
+    ent = ent_reg.async_get_or_create(
+        "sensor",
+        DOMAIN,
+        f"{entry.entry_id}_cost",
+        config_entry=entry,
+        device_id=device.id,
+    )
+
+    freezer.tick(timedelta(minutes=30))
+    with patch.object(
+        coordinator, "async_reset", wraps=coordinator.async_reset
+    ) as reset_spy:
+        await hass.services.async_call(
+            DOMAIN,
+            SERVICE_RESET,
+            target={"device_id": device.id, "entity_id": ent.entity_id},
+            blocking=True,
+        )
+        assert reset_spy.await_count == 1
+
+    assert coordinator.total_energy_kwh == 0.0
+    assert coordinator.total_cost_sek == 0.0
+    assert coordinator.last_reset == datetime(2026, 12, 5, 10, 30, 0, tzinfo=UTC)
+
+
+async def test_unload_cleans_up_listeners_and_timers_without_leaks(
+    hass: HomeAssistant,
+    enable_custom_integrations_for_test: None,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Verify AC-14 async_unload_entry cleans up state listeners and heartbeat timer."""
+    freezer.move_to("2026-12-05T10:00:00+00:00")
+    _set_sources(hass, power="1000", price="2.00", surcharge="0.50")
+    entry = _create_entry()
+    coordinator = await _setup_entry(hass, entry)
+
+    notifications = 0
+
+    def _on_update() -> None:
+        nonlocal notifications
+        notifications += 1
+
+    coordinator.async_add_listener(_on_update)
+
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert entry.state is ConfigEntryState.NOT_LOADED
+    assert coordinator._unsub_callbacks == []
+    assert coordinator._started is False
+
+    # Mutate sources and fire heartbeat after unload: must not trigger coordinator
+    freezer.tick(timedelta(minutes=5))
+    hass.states.async_set("sensor.test_power", "5000", {"unit_of_measurement": "W"})
+    async_fire_time_changed_exact(hass, dt_util.utcnow())
+    await hass.async_block_till_done()
+
+    assert notifications == 0
+    assert coordinator.total_energy_kwh == 0.0
+    assert coordinator.total_cost_sek == 0.0
+
+
+async def test_options_flow_reload_updates_entities_and_clears_surcharge_cleanly(
+    hass: HomeAssistant,
+    enable_custom_integrations_for_test: None,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Verify OptionsFlow reload switches source entities, clears surcharge, and leaks nothing."""
+    freezer.move_to("2026-12-05T10:00:00+00:00")
+    _set_sources(hass, power="1000", price="1.00", surcharge="0.50")
+    hass.states.async_set("sensor.new_power", "2000", {"unit_of_measurement": "W"})
+    hass.states.async_set(
+        "sensor.new_price", "3.00", {"unit_of_measurement": "SEK/kWh"}
+    )
+
+    entry = _create_entry()
+    old_coordinator = await _setup_entry(hass, entry)
+
+    # Trigger OptionsFlow to switch power/price and clear surcharge_entity
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    result2 = await hass.config_entries.options.async_configure(
+        result["flow_id"],
+        user_input={
+            CONF_POWER_ENTITY: "sensor.new_power",
+            CONF_PRICE_ENTITY: "sensor.new_price",
+            CONF_SURCHARGE_ENTITY: "",
+        },
+    )
+    assert result2["type"] == "create_entry"
+    await hass.async_block_till_done()
+
+    # Old coordinator was unloaded cleanly; new coordinator uses updated entities
+    assert old_coordinator._started is False
+    assert old_coordinator._unsub_callbacks == []
+
+    new_coordinator = entry.runtime_data
+    assert new_coordinator is not old_coordinator
+    assert new_coordinator.power_entity == "sensor.new_power"
+    assert new_coordinator.price_entity == "sensor.new_price"
+    assert new_coordinator.surcharge_entity is None
+    assert new_coordinator.power_kw == pytest.approx(2.0)
+    assert new_coordinator.total_price_sek_per_kwh == pytest.approx(3.0)
+
+    # Old entities must no longer affect the new coordinator
+    freezer.tick(timedelta(minutes=30))
+    hass.states.async_set("sensor.test_power", "9999", {"unit_of_measurement": "W"})
+    hass.states.async_set(
+        "sensor.test_surcharge", "99.0", {"unit_of_measurement": "SEK/kWh"}
+    )
+    await hass.async_block_till_done()
+
+    assert new_coordinator.power_kw == pytest.approx(2.0)
+    assert new_coordinator.total_price_sek_per_kwh == pytest.approx(3.0)
+    assert new_coordinator.total_energy_kwh == 0.0
+
+
+def test_resolve_source_entities_variants() -> None:
+    """Verify resolve_source_entities handles data fallback, options override, and cleared surcharge."""
+    base_data = {
+        CONF_NAME: "Test",
+        CONF_POWER_ENTITY: "sensor.p1",
+        CONF_PRICE_ENTITY: "sensor.pr1",
+        CONF_SURCHARGE_ENTITY: "sensor.s1",
+    }
+
+    entry_no_opts = MockConfigEntry(domain=DOMAIN, data=base_data, options={})
+    assert resolve_source_entities(entry_no_opts) == (
+        "sensor.p1",
+        "sensor.pr1",
+        "sensor.s1",
+    )
+
+    entry_cleared_implicit = MockConfigEntry(
+        domain=DOMAIN,
+        data=base_data,
+        options={CONF_POWER_ENTITY: "sensor.p2", CONF_PRICE_ENTITY: "sensor.pr2"},
+    )
+    assert resolve_source_entities(entry_cleared_implicit) == (
+        "sensor.p2",
+        "sensor.pr2",
+        None,
+    )
+
+    entry_with_opt_surcharge = MockConfigEntry(
+        domain=DOMAIN,
+        data=base_data,
+        options={
+            CONF_POWER_ENTITY: "sensor.p2",
+            CONF_PRICE_ENTITY: "sensor.pr2",
+            CONF_SURCHARGE_ENTITY: "sensor.s2",
+        },
+    )
+    assert resolve_source_entities(entry_with_opt_surcharge) == (
+        "sensor.p2",
+        "sensor.pr2",
+        "sensor.s2",
+    )

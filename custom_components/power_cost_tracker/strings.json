@@ -1,0 +1,70 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Add Power Cost Tracker",
+        "description": "Configure an energy and electricity cost tracker from power, price, and optional surcharge entities.",
+        "data": {
+          "name": "Name",
+          "power_entity": "Power sensor",
+          "price_entity": "Electricity price sensor",
+          "surcharge_entity": "Surcharge sensor (optional)"
+        },
+        "data_description": {
+          "name": "Display name for the device and entities.",
+          "power_entity": "Source entity reporting instantaneous power in W or kW.",
+          "price_entity": "Source entity reporting current electricity price (e.g., SEK/kWh, kr/kWh, or öre/kWh).",
+          "surcharge_entity": "Optional entity for grid fee, tax, or surcharge per kWh."
+        }
+      }
+    },
+    "error": {
+      "invalid_name": "Name cannot be empty.",
+      "entity_not_found": "The selected entity could not be found.",
+      "invalid_entity_domain": "Only entities from the sensor or input_number domain are supported."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Configure Power Cost Tracker",
+        "description": "Update source entities without resetting accumulated energy or cost.",
+        "data": {
+          "power_entity": "Power sensor",
+          "price_entity": "Electricity price sensor",
+          "surcharge_entity": "Surcharge sensor (optional)"
+        },
+        "data_description": {
+          "power_entity": "Source entity reporting instantaneous power in W or kW.",
+          "price_entity": "Source entity reporting current electricity price (e.g., SEK/kWh, kr/kWh, or öre/kWh).",
+          "surcharge_entity": "Optional entity for grid fee, tax, or surcharge per kWh. Leave empty to remove."
+        }
+      }
+    },
+    "error": {
+      "entity_not_found": "The selected entity could not be found.",
+      "invalid_entity_domain": "Only entities from the sensor or input_number domain are supported."
+    }
+  },
+  "entity": {
+    "sensor": {
+      "cost": {
+        "name": "Cost"
+      },
+      "energy": {
+        "name": "Energy"
+      }
+    },
+    "button": {
+      "reset": {
+        "name": "Reset"
+      }
+    }
+  },
+  "services": {
+    "reset": {
+      "name": "Reset energy and cost",
+      "description": "Performs a final integration up to the current time, resets accumulated energy and cost to zero, and updates the last reset timestamp."
+    }
+  }
+}

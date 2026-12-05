@@ -1,0 +1,70 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Lägg till Power Cost Tracker",
+        "description": "Konfigurera en energi- och elkostnadsmätare från effekt-, elpris- och valfri påslagsentitet.",
+        "data": {
+          "name": "Namn",
+          "power_entity": "Effektsensor",
+          "price_entity": "Elprissensor",
+          "surcharge_entity": "Påslagssensor (valfri)"
+        },
+        "data_description": {
+          "name": "Visningsnamn för enheten och dess entiteter.",
+          "power_entity": "Källentitet som rapporterar aktuell effekt i W eller kW.",
+          "price_entity": "Källentitet som rapporterar aktuellt elpris (t.ex. SEK/kWh, kr/kWh eller öre/kWh).",
+          "surcharge_entity": "Valfri entitet för elöverföring, skatt eller påslag per kWh."
+        }
+      }
+    },
+    "error": {
+      "invalid_name": "Namnet får inte vara tomt.",
+      "entity_not_found": "Den valda entiteten kunde inte hittas.",
+      "invalid_entity_domain": "Endast entiteter från domänen sensor eller input_number stöds."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Konfigurera Power Cost Tracker",
+        "description": "Byt ut källentiteter utan att nollställa ackumulerad energi eller kostnad.",
+        "data": {
+          "power_entity": "Effektsensor",
+          "price_entity": "Elprissensor",
+          "surcharge_entity": "Påslagssensor (valfri)"
+        },
+        "data_description": {
+          "power_entity": "Källentitet som rapporterar aktuell effekt i W eller kW.",
+          "price_entity": "Källentitet som rapporterar aktuellt elpris (t.ex. SEK/kWh, kr/kWh eller öre/kWh).",
+          "surcharge_entity": "Valfri entitet för elöverföring, skatt eller påslag per kWh. Lämna tomt för att ta bort."
+        }
+      }
+    },
+    "error": {
+      "entity_not_found": "Den valda entiteten kunde inte hittas.",
+      "invalid_entity_domain": "Endast entiteter från domänen sensor eller input_number stöds."
+    }
+  },
+  "entity": {
+    "sensor": {
+      "cost": {
+        "name": "Kostnad"
+      },
+      "energy": {
+        "name": "Energi"
+      }
+    },
+    "button": {
+      "reset": {
+        "name": "Nollställ"
+      }
+    }
+  },
+  "services": {
+    "reset": {
+      "name": "Nollställ energi och kostnad",
+      "description": "Utför en sista delberäkning fram till nuvarande tidpunkt, nollställer ackumulerad energi och kostnad samt uppdaterar tidsstämpeln för senaste nollställning."
+    }
+  }
+}

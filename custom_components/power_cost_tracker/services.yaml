@@ -1,0 +1,9 @@
+reset:
+  target:
+    entity:
+      integration: power_cost_tracker
+      domain:
+        - sensor
+        - button
+    device:
+      integration: power_cost_tracker
