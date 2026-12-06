@@ -1,4 +1,4 @@
-# Version: 2026-12-05 - Knappplattform för Power Cost Tracker
+# Version: 2026-12-06 - Knappplattform för nollställning på vanlig enhet (Device)
 """Knappplattform för manuell nollställning i Power Cost Tracker."""
 
 from __future__ import annotations
@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 
 from homeassistant.components.button import ButtonEntity
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
+from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import DOMAIN, MANUFACTURER, MODEL
@@ -33,7 +33,7 @@ async def async_setup_entry(
 
 
 class PowerCostTrackerResetButton(ButtonEntity):
-    """Tryckknapp som nollställer ackumulerad kostnad och energi för en enhet."""
+    """Tryckknapp som nollställer ackumulerad totalkostnad och totalenergi för en enhet."""
 
     _attr_has_entity_name = True
     _attr_should_poll = False
@@ -52,9 +52,8 @@ class PowerCostTrackerResetButton(ButtonEntity):
             name=entry.title,
             manufacturer=MANUFACTURER,
             model=MODEL,
-            entry_type=DeviceEntryType.SERVICE,
         )
 
     async def async_press(self) -> None:
-        """Utför en sista delberäkning och nollställer båda sensorerna via koordinatorn."""
+        """Utför en sista delberäkning och nollställer totalräknarna via koordinatorn."""
         await self._coordinator.async_reset()

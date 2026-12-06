@@ -91,7 +91,7 @@ async def test_services_yaml_and_descriptions_valid(
             "target": {
                 "entity": {
                     "integration": DOMAIN,
-                    "domain": ["sensor", "button"],
+                    "domain": ["sensor", "binary_sensor", "button"],
                 },
             }
         }
@@ -106,7 +106,11 @@ async def test_services_yaml_and_descriptions_valid(
     reset_desc = descriptions[DOMAIN][SERVICE_RESET]
     assert "target" in reset_desc
     assert reset_desc["target"]["entity"][0]["integration"] == DOMAIN
-    assert reset_desc["target"]["entity"][0]["domain"] == ["sensor", "button"]
+    assert reset_desc["target"]["entity"][0]["domain"] == [
+        "sensor",
+        "binary_sensor",
+        "button",
+    ]
 
     sv_trans = await translation.async_get_translations(
         hass, "sv", "services", [DOMAIN]
@@ -121,10 +125,11 @@ async def test_services_yaml_and_descriptions_valid(
 
 
 async def test_all_component_python_files_present_with_version_header() -> None:
-    """Verifierar att alla 6 Python-moduler finns, har # Version-huvud och docstrings (AC-14)."""
+    """Verifierar att alla 7 Python-moduler finns, har # Version-huvud och docstrings (AC-10)."""
     py_files = sorted(COMPONENT_DIR.glob("*.py"))
     assert [path.name for path in py_files] == [
         "__init__.py",
+        "binary_sensor.py",
         "button.py",
         "config_flow.py",
         "const.py",

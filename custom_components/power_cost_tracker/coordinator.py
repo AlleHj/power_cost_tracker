@@ -1,5 +1,5 @@
-# Version: 2026-12-05 - Beräkningsmotor för Power Cost Tracker med multi-effektstöd
-"""Beräkningsmotor med tidsintegrering och kantfallshantering för Power Cost Tracker."""
+# Version: 2026-12-06 - Beräkningsmotor med multi-effekt, kostnadstakt och körningsspårare
+"""Beräkningsmotor med tidsintegrering, körningsspårare och kantfallshantering."""
 
 from __future__ import annotations
 
@@ -16,29 +16,90 @@ from homeassistant.const import (
     STATE_UNKNOWN,
 )
 from homeassistant.core import Event, EventStateChangedData, HomeAssistant, callback
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.event import (
+    async_call_later,
     async_track_state_change_event,
     async_track_time_interval,
 )
 from homeassistant.util import dt as dt_util
 
 from .const import (
+    CONF_ENABLE_SESSION_TRACKER,
     CONF_INITIAL_COST_SEK,
     CONF_INITIAL_ENERGY_KWH,
     CONF_POWER_ENTITY,
     CONF_PRICE_ENTITY,
+    CONF_SESSION_FINISH_DELAY_MIN,
+    CONF_SESSION_START_THRESHOLD_W,
+    CONF_SESSION_STOP_THRESHOLD_W,
     CONF_SURCHARGE_ENTITY,
+    DEFAULT_ENABLE_SESSION_TRACKER,
     DEFAULT_INITIAL_COST_SEK,
     DEFAULT_INITIAL_ENERGY_KWH,
+    DEFAULT_SESSION_FINISH_DELAY_MIN,
+    DEFAULT_SESSION_START_THRESHOLD_W,
+    DEFAULT_SESSION_STOP_THRESHOLD_W,
     DEFAULT_SURCHARGE_SEK_PER_KWH,
+    DOMAIN,
+    EVENT_SESSION_FINISHED,
+    EVENT_SESSION_STARTED,
     HEARTBEAT_INTERVAL_SECONDS,
+    LEGACY_CONF_SESSION_THRESHOLD_W,
     VAT_MULTIPLIER,
 )
 
 if TYPE_CHECKING:
     from homeassistant.core import State
 
+
+@callback
+def resolve_entry_device(hass: HomeAssistant, entry_id: str) -> dr.DeviceEntry | None:
+    """Hämtar enhetsposten i device_registry utan utfasade anrop i nyare HA Core.
+
+    Använder async_get_device_by_identifier i moderna Home Assistant-versioner
+    och faller tillbaka till async_get_device i äldre stabila versioner.
+
+    Parametrar:
+        hass: Home Assistant-instansen.
+        entry_id: Konfigurationspostens unika entry_id.
+
+    Returvärde:
+        Matchande DeviceEntry om enheten finns registrerad, annars None.
+    """
+    dev_reg = dr.async_get(hass)
+    if hasattr(dev_reg, "async_get_device_by_identifier"):
+        return dev_reg.async_get_device_by_identifier((DOMAIN, entry_id), entry_id)
+    return dev_reg.async_get_device(identifiers={(DOMAIN, entry_id)})
+
+
 _LOGGER = logging.getLogger(__name__)
+
+
+def _safe_non_negative_setting(raw: object, default: float) -> float:
+    """Tolkar ett lagrat inställningsvärde defensivt till ett finit flyttal >= 0.0.
+
+    Parametrar:
+        raw: Råvärde från entry.options eller entry.data.
+        default: Standardvärde om råvärdet saknas eller är ogiltigt.
+
+    Returvärde:
+        Finit flyttal >= 0.0 (normaliserat så -0.0 blir 0.0).
+    """
+    if isinstance(raw, bool):
+        return default
+    if isinstance(raw, (int, float)):
+        val = float(raw)
+    elif isinstance(raw, str):
+        try:
+            val = float(raw.strip().replace(",", "."))
+        except ValueError:
+            return default
+    else:
+        return default
+    if not math.isfinite(val) or val < 0.0:
+        return default
+    return 0.0 if val == 0.0 else val
 
 
 def normalize_entity_list(raw_value: Any) -> list[str]:
@@ -130,23 +191,6 @@ def resolve_initial_values(entry: ConfigEntry) -> tuple[float, float]:
     options = entry.options
     data = entry.data
 
-    def _safe_non_negative(raw: object, default: float) -> float:
-        """Tolkar ett lagrat startvärde defensivt till ett finit flyttal >= 0.0."""
-        if isinstance(raw, bool):
-            return default
-        if isinstance(raw, (int, float)):
-            val = float(raw)
-        elif isinstance(raw, str):
-            try:
-                val = float(raw.strip())
-            except ValueError:
-                return default
-        else:
-            return default
-        if not math.isfinite(val) or val < 0.0:
-            return default
-        return 0.0 if val == 0.0 else val
-
     raw_energy = options.get(
         CONF_INITIAL_ENERGY_KWH,
         data.get(CONF_INITIAL_ENERGY_KWH, DEFAULT_INITIAL_ENERGY_KWH),
@@ -156,8 +200,67 @@ def resolve_initial_values(entry: ConfigEntry) -> tuple[float, float]:
         data.get(CONF_INITIAL_COST_SEK, DEFAULT_INITIAL_COST_SEK),
     )
     return (
-        _safe_non_negative(raw_energy, DEFAULT_INITIAL_ENERGY_KWH),
-        _safe_non_negative(raw_cost, DEFAULT_INITIAL_COST_SEK),
+        _safe_non_negative_setting(raw_energy, DEFAULT_INITIAL_ENERGY_KWH),
+        _safe_non_negative_setting(raw_cost, DEFAULT_INITIAL_COST_SEK),
+    )
+
+
+def resolve_session_settings(entry: ConfigEntry) -> tuple[bool, float, float, float]:
+    """Löser ut inställningar för körningsspåraren från options med fallback till data.
+
+    Parametrar:
+        entry: Konfigurationsposten för integrationen.
+
+    Returvärde:
+        En tupel (enable_session_tracker, start_threshold_w, stop_threshold_w, finish_delay_minutes).
+    """
+    options = entry.options
+    data = entry.data
+
+    raw_enabled = options.get(
+        CONF_ENABLE_SESSION_TRACKER,
+        data.get(CONF_ENABLE_SESSION_TRACKER, DEFAULT_ENABLE_SESSION_TRACKER),
+    )
+    enabled = (
+        raw_enabled if isinstance(raw_enabled, bool) else DEFAULT_ENABLE_SESSION_TRACKER
+    )
+
+    raw_start_threshold = options.get(
+        CONF_SESSION_START_THRESHOLD_W,
+        data.get(
+            CONF_SESSION_START_THRESHOLD_W,
+            options.get(
+                LEGACY_CONF_SESSION_THRESHOLD_W,
+                data.get(
+                    LEGACY_CONF_SESSION_THRESHOLD_W, DEFAULT_SESSION_START_THRESHOLD_W
+                ),
+            ),
+        ),
+    )
+    start_threshold_w = _safe_non_negative_setting(
+        raw_start_threshold, DEFAULT_SESSION_START_THRESHOLD_W
+    )
+
+    default_stop = min(DEFAULT_SESSION_STOP_THRESHOLD_W, start_threshold_w)
+    raw_stop_threshold = options.get(
+        CONF_SESSION_STOP_THRESHOLD_W,
+        data.get(CONF_SESSION_STOP_THRESHOLD_W, default_stop),
+    )
+    stop_threshold_w = min(
+        _safe_non_negative_setting(raw_stop_threshold, default_stop),
+        start_threshold_w,
+    )
+
+    raw_delay = options.get(
+        CONF_SESSION_FINISH_DELAY_MIN,
+        data.get(CONF_SESSION_FINISH_DELAY_MIN, DEFAULT_SESSION_FINISH_DELAY_MIN),
+    )
+
+    return (
+        enabled,
+        start_threshold_w,
+        stop_threshold_w,
+        _safe_non_negative_setting(raw_delay, DEFAULT_SESSION_FINISH_DELAY_MIN),
     )
 
 
@@ -314,14 +417,14 @@ def _multiply_with_vat(value: float | None) -> float | None:
 
 
 class PowerCostTrackerCoordinator:
-    """Koordinator som integrerar och ackumulerar energi (kWh) och elkostnad (SEK)."""
+    """Koordinator som integrerar energi, kostnad, kostnadstakt och enskilda körningar."""
 
     def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
         """Initierar beräkningsmotorn för en konfigurationspost.
 
         Parametrar:
             hass: Home Assistant-instansen.
-            entry: Konfigurationsposten med valda källentiteter.
+            entry: Konfigurationsposten med valda källentiteter och inställningar.
         """
         self.hass = hass
         self.entry = entry
@@ -332,16 +435,36 @@ class PowerCostTrackerCoordinator:
         ) = resolve_source_entities(entry)
 
         self.initial_energy_kwh, self.initial_cost_sek = resolve_initial_values(entry)
+        (
+            self.enable_session_tracker,
+            self.session_start_threshold_w,
+            self.session_stop_threshold_w,
+            self.session_finish_delay_minutes,
+        ) = resolve_session_settings(entry)
+
+        now = dt_util.utcnow()
         self._total_power_kw: float | None = None
         self.last_valid_power_kw: float | None = None
         self.last_valid_total_price: float | None = None
         self.last_update: datetime | None = None
         self.total_energy_kwh: float = self.initial_energy_kwh
         self.total_cost_sek: float = self.initial_cost_sek
-        self.last_reset: datetime = dt_util.utcnow()
+        self.last_reset: datetime = now
+
+        # Tillstånd för den valfria körningsspåraren (Session Tracker).
+        self.session_active: bool = False
+        self.session_waiting_for_finish: bool = False
+        self.session_below_threshold_since: datetime | None = None
+        self.session_started_at: datetime | None = None
+        self.session_finished_at: datetime | None = None
+        self.session_last_reset: datetime = now
+        self.session_duration_seconds: float = 0.0
+        self.session_energy_kwh: float = 0.0
+        self.session_cost_sek: float = 0.0
 
         self._listeners: list[Callable[[], None]] = []
         self._unsub_callbacks: list[Callable[[], None]] = []
+        self._unsub_session_timer: Callable[[], None] | None = None
         self._started: bool = False
         self._cost_restored: bool = False
         self._last_reset_restored: bool = False
@@ -384,6 +507,25 @@ class PowerCostTrackerCoordinator:
     def cost_rate_incl_vat_sek_per_hour(self) -> float | None:
         """Returnerar aktuell kostnadstakt inklusive 25 % moms i SEK/h, eller None vid paus."""
         return _multiply_with_vat(self.cost_rate_sek_per_hour)
+
+    @property
+    def session_cost_incl_vat_sek(self) -> float | None:
+        """Returnerar körningens kostnad inklusive 25 % moms i SEK."""
+        return _multiply_with_vat(self.session_cost_sek)
+
+    @callback
+    def _resolve_device_id(self) -> str | None:
+        """Hämtar registrerat Home Assistant device_id för denna mätpunkt, eller None."""
+        device = resolve_entry_device(self.hass, self.entry.entry_id)
+        return device.id if device is not None else None
+
+    @callback
+    def _cancel_session_timer(self) -> None:
+        """Avbokar en eventuell aktiv avslutningstimer för körningsspåraren."""
+        if self._unsub_session_timer is not None:
+            unsub = self._unsub_session_timer
+            self._unsub_session_timer = None
+            unsub()
 
     @callback
     def async_add_listener(
@@ -448,8 +590,6 @@ class PowerCostTrackerCoordinator:
             total_cost_incl_vat_sek: Återställd totalkostnad inklusive 25 % moms.
             last_reset: Återställd UTC-tidsstämpel för senaste nollställning.
         """
-        # Skriv endast tillbaka till bas-kostnaden om kostnadssensorn exkl. moms
-        # inte redan återställt ett giltigt värde, så dubbelåterställning undviks.
         updated = False
         if not self._cost_restored and math.isfinite(total_cost_incl_vat_sek):
             base_cost = total_cost_incl_vat_sek / VAT_MULTIPLIER
@@ -461,7 +601,6 @@ class PowerCostTrackerCoordinator:
             self.last_reset = dt_util.as_utc(last_reset)
             self._last_reset_restored = True
             updated = True
-        # Notifiera redan registrerade syskonsensorer så deras tillstånd i HA synkroniseras.
         if updated:
             self._notify_listeners()
 
@@ -482,6 +621,128 @@ class PowerCostTrackerCoordinator:
         if last_reset is not None:
             self.last_reset = dt_util.as_utc(last_reset)
             self._last_reset_restored = True
+            updated = True
+        if updated:
+            self._notify_listeners()
+
+    @callback
+    def restore_session_state(
+        self,
+        *,
+        is_active: bool,
+        started_at: datetime | None = None,
+        finished_at: datetime | None = None,
+    ) -> None:
+        """Återställer pågående/avslutad status och tidsstämplar för körningsspåraren.
+
+        Parametrar:
+            is_active: True om körningen var aktiv vid nedstängning.
+            started_at: Återställd starttidpunkt för körningen i UTC, eller None.
+            finished_at: Återställd sluttidpunkt för körningen i UTC, eller None.
+        """
+        self.session_active = is_active
+        if started_at is not None:
+            self.session_started_at = dt_util.as_utc(started_at)
+        if finished_at is not None and not is_active:
+            self.session_finished_at = dt_util.as_utc(finished_at)
+        elif is_active:
+            self.session_finished_at = None
+        self._notify_listeners()
+
+    @callback
+    def restore_session_duration(
+        self,
+        duration_seconds: float | None,
+        last_reset: datetime | None = None,
+        started_at: datetime | None = None,
+        finished_at: datetime | None = None,
+    ) -> None:
+        """Återställer körningstid och associerade tidsstämplar från RestoreSensor.
+
+        Parametrar:
+            duration_seconds: Återställd körningstid i sekunder, eller None.
+            last_reset: Återställd last_reset-tidpunkt i UTC, eller None.
+            started_at: Återställd starttidpunkt om den ännu inte satts.
+            finished_at: Återställd sluttidpunkt om den ännu inte satts.
+        """
+        updated = False
+        if (
+            duration_seconds is not None
+            and math.isfinite(duration_seconds)
+            and duration_seconds >= 0.0
+        ):
+            self.session_duration_seconds = (
+                0.0 if duration_seconds == 0.0 else duration_seconds
+            )
+            updated = True
+        if last_reset is not None:
+            self.session_last_reset = dt_util.as_utc(last_reset)
+            updated = True
+        if started_at is not None and self.session_started_at is None:
+            self.session_started_at = dt_util.as_utc(started_at)
+            updated = True
+        if (
+            finished_at is not None
+            and self.session_finished_at is None
+            and not self.session_active
+        ):
+            self.session_finished_at = dt_util.as_utc(finished_at)
+            updated = True
+        if updated:
+            self._notify_listeners()
+
+    @callback
+    def restore_session_energy(
+        self,
+        energy_kwh: float | None,
+        last_reset: datetime | None = None,
+    ) -> None:
+        """Återställer körningens energiförbrukning i kWh från RestoreSensor.
+
+        Parametrar:
+            energy_kwh: Återställd körningsenergi i kWh, eller None.
+            last_reset: Återställd last_reset-tidpunkt i UTC, eller None.
+        """
+        updated = False
+        if energy_kwh is not None and math.isfinite(energy_kwh):
+            self.session_energy_kwh = 0.0 if energy_kwh == 0.0 else energy_kwh
+            updated = True
+        if last_reset is not None:
+            self.session_last_reset = dt_util.as_utc(last_reset)
+            updated = True
+        if updated:
+            self._notify_listeners()
+
+    @callback
+    def restore_session_cost(
+        self,
+        cost_incl_vat_sek: float | None,
+        cost_excl_vat_sek: float | None = None,
+        last_reset: datetime | None = None,
+    ) -> None:
+        """Återställer körningens kostnad från RestoreSensor.
+
+        Använder sparat exkl.-momsattribut om det finns för högsta precision,
+        annars divideras återställt inkl.-momsvärde med momsfaktorn (1.25).
+
+        Parametrar:
+            cost_incl_vat_sek: Återställd körningskostnad inkl. moms i SEK, eller None.
+            cost_excl_vat_sek: Återställd körningskostnad exkl. moms i SEK, eller None.
+            last_reset: Återställd last_reset-tidpunkt i UTC, eller None.
+        """
+        updated = False
+        if cost_excl_vat_sek is not None and math.isfinite(cost_excl_vat_sek):
+            self.session_cost_sek = (
+                0.0 if cost_excl_vat_sek == 0.0 else cost_excl_vat_sek
+            )
+            updated = True
+        elif cost_incl_vat_sek is not None and math.isfinite(cost_incl_vat_sek):
+            base = cost_incl_vat_sek / VAT_MULTIPLIER
+            if math.isfinite(base):
+                self.session_cost_sek = 0.0 if base == 0.0 else base
+                updated = True
+        if last_reset is not None:
+            self.session_last_reset = dt_util.as_utc(last_reset)
             updated = True
         if updated:
             self._notify_listeners()
@@ -527,8 +788,29 @@ class PowerCostTrackerCoordinator:
         self._started = True
 
     @callback
+    def async_evaluate_initial_session(self, now: datetime | None = None) -> None:
+        """Utvärderar initialt körningsläge efter att enhet och RestoreEntity laddats.
+
+        Om en körning återställdes som aktiv återupptas den utan dubbelt startevent
+        (och avslutningsfördröjning startas om effekten nu ligger på/under tröskeln).
+        Om ingen körning pågick men effekten redan överstiger tröskeln startas en
+        ny körning med korrekt registrerat device_id.
+
+        Parametrar:
+            now: Valfri referenstidpunkt i UTC, annars nuvarande UTC-tid.
+        """
+        if not self.enable_session_tracker:
+            return
+
+        current_time = dt_util.as_utc(now) if now is not None else dt_util.utcnow()
+        changed = self._update_session_state(current_time, self._total_power_kw)
+        if changed:
+            self._notify_listeners()
+
+    @callback
     def async_unload(self) -> None:
-        """Avregistrerar samtliga källsensorlyssnare och 60-sekunderstimern."""
+        """Avregistrerar samtliga källsensorlyssnare, pulstimer och körningstimer."""
+        self._cancel_session_timer()
         while self._unsub_callbacks:
             unsub = self._unsub_callbacks.pop()
             unsub()
@@ -585,26 +867,189 @@ class PowerCostTrackerCoordinator:
 
     @callback
     def _integrate_until(self, current_time: datetime) -> None:
-        """Integrerar energi och kostnad fram till current_time med vänster Riemann-summa.
+        """Integrerar totaler och eventuell pågående körning fram till current_time.
 
-        Använder de senast kända giltiga värdena som gällde under intervallet
-        [last_update, current_time] och ackumulerar med full flyttalsprecision.
+        Använder vänster Riemann-summa med de senast kända giltiga värdena under
+        intervallet [last_update, current_time] och full intern flyttalsprecision.
 
         Parametrar:
             current_time: Sluttidpunkt (UTC) för det passerade tidsintervallet.
         """
+        if self.last_update is None:
+            return
+
+        dt_seconds = (current_time - self.last_update).total_seconds()
+        if dt_seconds <= 0:
+            return
+
+        # Om en körning pågår tickar körningstiden alltid under intervallet
+        # (inklusive under vänteminuterna innan körningen räknas som avslutad).
+        if self.enable_session_tracker and self.session_active:
+            self.session_duration_seconds += dt_seconds
+
         if (
             self.last_valid_power_kw is not None
             and self.last_valid_total_price is not None
-            and self.last_update is not None
         ):
-            dt_seconds = (current_time - self.last_update).total_seconds()
-            if dt_seconds > 0:
-                # Omvandla sekunder till timmar (dt / 3600) för att få kWh och därefter SEK.
-                delta_energy = self.last_valid_power_kw * (dt_seconds / 3600.0)
-                delta_cost = delta_energy * self.last_valid_total_price
-                self.total_energy_kwh += delta_energy
-                self.total_cost_sek += delta_cost
+            # Omvandla sekunder till timmar (dt / 3600) för att få kWh och därefter SEK.
+            delta_energy = self.last_valid_power_kw * (dt_seconds / 3600.0)
+            delta_cost = delta_energy * self.last_valid_total_price
+            self.total_energy_kwh += delta_energy
+            self.total_cost_sek += delta_cost
+
+            if self.enable_session_tracker and self.session_active:
+                self.session_energy_kwh += delta_energy
+                self.session_cost_sek += delta_cost
+
+    @callback
+    def _start_session(self, current_time: datetime, power_w: float) -> None:
+        """Startar en ny körning, nollställer körningsräknarna och skickar startevent.
+
+        Parametrar:
+            current_time: Starttidpunkt i UTC.
+            power_w: Aktuell summerad effekt i Watt vid körningsstart.
+        """
+        self._cancel_session_timer()
+        self.session_active = True
+        self.session_waiting_for_finish = False
+        self.session_below_threshold_since = None
+        self.session_started_at = current_time
+        self.session_finished_at = None
+        self.session_last_reset = current_time
+        self.session_duration_seconds = 0.0
+        self.session_energy_kwh = 0.0
+        self.session_cost_sek = 0.0
+
+        self.hass.bus.async_fire(
+            EVENT_SESSION_STARTED,
+            {
+                "entry_id": self.entry.entry_id,
+                "device_id": self._resolve_device_id(),
+                "name": self.entry.title,
+                "started_at": current_time.isoformat(),
+                "power_w": power_w,
+                "start_threshold_w": self.session_start_threshold_w,
+                "stop_threshold_w": self.session_stop_threshold_w,
+            },
+        )
+
+    @callback
+    def _finish_session(self, current_time: datetime) -> None:
+        """Avslutar pågående körning, behåller slutvärden och skickar avslutsevent.
+
+        Parametrar:
+            current_time: Sluttidpunkt i UTC när körningen räknas som klar.
+        """
+        self._cancel_session_timer()
+        self.session_active = False
+        self.session_waiting_for_finish = False
+        self.session_below_threshold_since = None
+        self.session_finished_at = current_time
+
+        cost_incl_vat = self.session_cost_incl_vat_sek
+        self.hass.bus.async_fire(
+            EVENT_SESSION_FINISHED,
+            {
+                "entry_id": self.entry.entry_id,
+                "device_id": self._resolve_device_id(),
+                "name": self.entry.title,
+                "started_at": (
+                    self.session_started_at.isoformat()
+                    if self.session_started_at is not None
+                    else None
+                ),
+                "finished_at": current_time.isoformat(),
+                "duration_seconds": self.session_duration_seconds,
+                "duration_minutes": round(self.session_duration_seconds / 60.0, 2),
+                "energy_kwh": self.session_energy_kwh,
+                "cost_sek": self.session_cost_sek,
+                "cost_incl_vat_sek": (
+                    cost_incl_vat if cost_incl_vat is not None else 0.0
+                ),
+            },
+        )
+
+    @callback
+    def _handle_session_finish_timer(self, now: datetime) -> None:
+        """Callback när väntetiden under tröskelvärdet löper ut för en körning.
+
+        Parametrar:
+            now: Tidpunkten som skickas från async_call_later.
+        """
+        self._unsub_session_timer = None
+        self._process_update(now=now, is_heartbeat=False)
+
+    @callback
+    def _update_session_state(
+        self, current_time: datetime, total_power_kw: float | None
+    ) -> bool:
+        """Uppdaterar körningsspårarens tillståndsmaskin utifrån aktuell effekt.
+
+        Parametrar:
+            current_time: Aktuell UTC-tidpunkt.
+            total_power_kw: Aktuell summerad totaleffekt i kW, eller None vid sensorbortfall.
+
+        Returvärde:
+            True om körningens status eller vänteläge ändrades, annars False.
+        """
+        if not self.enable_session_tracker:
+            return False
+
+        # Vid tillfälligt bortfall av samtliga effektsensorer behålls en pågående
+        # körning aktiv och eventuell nedräkning pausas tills effekten är känd igen.
+        if total_power_kw is None:
+            if self.session_waiting_for_finish:
+                self._cancel_session_timer()
+                self.session_waiting_for_finish = False
+                self.session_below_threshold_since = None
+                return True
+            return False
+
+        power_w = total_power_kw * 1000.0
+
+        if not self.session_active:
+            # En körning startar direkt så fort effekten passerar starttröskeln.
+            if power_w > self.session_start_threshold_w:
+                self._start_session(current_time, power_w)
+                return True
+            return False
+
+        # Körning pågår: så länge effekten ligger över avslutningströskeln fortsätter
+        # körningen (även i spannet mellan avslutningströskeln och starttröskeln).
+        if power_w > self.session_stop_threshold_w:
+            if self.session_waiting_for_finish:
+                self._cancel_session_timer()
+                self.session_waiting_for_finish = False
+                self.session_below_threshold_since = None
+                return True
+            return False
+
+        # Effekten ligger på eller under avslutningströskeln under pågående körning.
+        if self.session_finish_delay_minutes <= 0.0:
+            self._finish_session(current_time)
+            return True
+
+        delay_seconds = self.session_finish_delay_minutes * 60.0
+        if (
+            not self.session_waiting_for_finish
+            or self.session_below_threshold_since is None
+        ):
+            self.session_waiting_for_finish = True
+            self.session_below_threshold_since = current_time
+            self._cancel_session_timer()
+            self._unsub_session_timer = async_call_later(
+                self.hass,
+                delay_seconds,
+                self._handle_session_finish_timer,
+            )
+            return True
+
+        elapsed = (current_time - self.session_below_threshold_since).total_seconds()
+        if elapsed + 1e-6 >= delay_seconds:
+            self._finish_session(current_time)
+            return True
+
+        return False
 
     @callback
     def _process_update(
@@ -617,6 +1062,7 @@ class PowerCostTrackerCoordinator:
             is_heartbeat: True om uppdateringen triggades av 60-sekunderspulsen.
         """
         current_time = dt_util.as_utc(now) if now is not None else dt_util.utcnow()
+        had_active_session = self.enable_session_tracker and self.session_active
 
         # Räkna alltid klart intervallet fram till nu innan nya/ogiltiga värden läses in.
         self._integrate_until(current_time)
@@ -628,23 +1074,35 @@ class PowerCostTrackerCoordinator:
         self._total_power_kw = new_total_power_kw
         self.last_update = current_time
 
+        session_changed = self._update_session_state(current_time, new_total_power_kw)
+        session_needs_write = (
+            session_changed
+            or had_active_session
+            or (self.enable_session_tracker and self.session_active)
+        )
+
         if new_power_kw is None or new_total_price is None:
-            # Pausa integreringen vid avbrott, men notifiera vid övergång till paus
-            # eller när totaleffekten i kW ändras medan pris/påslag är ogiltigt.
+            # Pausa integreringen vid avbrott, men notifiera vid övergång till paus,
+            # ändrad totaleffekt eller om en körning pågår/ändrats.
             was_valid = prev_power_kw is not None or prev_total_price is not None
             self.last_valid_power_kw = None
             self.last_valid_total_price = None
-            if was_valid or new_total_power_kw != prev_total_power_kw:
+            if (
+                was_valid
+                or new_total_power_kw != prev_total_power_kw
+                or session_needs_write
+            ):
                 self._notify_listeners()
             return
 
         self.last_valid_power_kw = new_power_kw
         self.last_valid_total_price = new_total_price
 
-        # Databasoptimering: hoppa över onödiga skrivningar när effekten förblir 0.0 W
-        # och värdena är oförändrade, så att Home Assistants Recorder skonas.
+        # Databasoptimering: hoppa över onödiga skrivningar när effekten förblir 0.0 W,
+        # värdena är oförändrade och ingen körning pågår/precis avslutats.
         if (
-            prev_power_kw is not None
+            not session_needs_write
+            and prev_power_kw is not None
             and prev_total_price is not None
             and prev_power_kw == 0.0
             and new_power_kw == 0.0
@@ -673,9 +1131,12 @@ class PowerCostTrackerCoordinator:
         self._process_update(now=now, is_heartbeat=True)
 
     async def async_reset(self) -> None:
-        """Slutför pågående intervall och nollställer energi, kostnad samt startvärden."""
+        """Slutför pågående intervall och nollställer totalenergi, totalkostnad och startvärden.
+
+        Körningsspårarens data (pågående eller senaste körning) lämnas orörd enligt AC-7.
+        """
         now = dt_util.utcnow()
-        # Integrera eventuellt återstående delintervall fram till exakt nollställningsögonblick.
+        # Integrera återstående delintervall fram till exakt nollställningsögonblick.
         self._integrate_until(now)
 
         new_power_kw, new_total_price, raw_total_power_kw = self._read_sources()

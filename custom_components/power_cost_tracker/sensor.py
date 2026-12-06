@@ -1,4 +1,4 @@
-# Version: 2026-12-05 - Sensorplattform för Power Cost Tracker
+# Version: 2026-12-06 - Sensorplattform med kostnadstakt och körningsspårare
 """Sensorplattform med tillståndsåterställning för Power Cost Tracker."""
 
 from __future__ import annotations
@@ -20,24 +20,33 @@ from homeassistant.const import (
     STATE_UNKNOWN,
     UnitOfEnergy,
     UnitOfPower,
+    UnitOfTime,
 )
 from homeassistant.core import HomeAssistant, State, callback
-from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
+from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.util import dt as dt_util
 
 from .const import (
     ATTR_COST_RATE_SEK_PER_HOUR,
+    ATTR_DURATION_MINUTES,
     ATTR_LAST_RESET,
     ATTR_POWER_KW,
+    ATTR_SESSION_ACTIVE,
+    ATTR_SESSION_COST_EXCL_VAT_SEK,
+    ATTR_SESSION_FINISHED_AT,
+    ATTR_SESSION_STARTED_AT,
+    ATTR_TOTAL_PRICE_INCL_VAT_SEK_PER_KWH,
     ATTR_TOTAL_PRICE_SEK_PER_KWH,
     CURRENCY_SEK,
     DOMAIN,
     MANUFACTURER,
     MODEL,
     PRECISION_COST,
+    PRECISION_DURATION,
     PRECISION_ENERGY,
     PRECISION_POWER,
+    UNIT_SEK_PER_HOUR,
 )
 
 if TYPE_CHECKING:
@@ -94,6 +103,30 @@ def _parse_restored_float(
     return None
 
 
+def _parse_restored_datetime_attr(
+    last_state: State | None, attr_name: str
+) -> datetime | None:
+    """Extraherar och normaliserar ett datumattribut till UTC från ett återställt state.
+
+    Parametrar:
+        last_state: Senast lagrat State-objekt från Home Assistant.
+        attr_name: Attributnamn att läsa ut (t.ex. last_reset eller session_started_at).
+
+    Returvärde:
+        UTC-tidsstämpel som datetime om attributet är giltigt, annars None.
+    """
+    if last_state is None:
+        return None
+    raw_dt = last_state.attributes.get(attr_name)
+    if isinstance(raw_dt, datetime):
+        return dt_util.as_utc(raw_dt)
+    if isinstance(raw_dt, str):
+        parsed = dt_util.parse_datetime(raw_dt)
+        if parsed is not None:
+            return dt_util.as_utc(parsed)
+    return None
+
+
 def _parse_restored_last_reset(last_state: State | None) -> datetime | None:
     """Extraherar och normaliserar last_reset till UTC från ett återställt tillstånd.
 
@@ -103,15 +136,35 @@ def _parse_restored_last_reset(last_state: State | None) -> datetime | None:
     Returvärde:
         UTC-tidsstämpel som datetime om attributet är giltigt, annars None.
     """
+    return _parse_restored_datetime_attr(last_state, ATTR_LAST_RESET)
+
+
+def _parse_restored_float_attr(
+    last_state: State | None, attr_name: str
+) -> float | None:
+    """Extraherar ett finit flyttalsattribut från ett återställt State-objekt.
+
+    Parametrar:
+        last_state: Senast lagrat State-objekt från Home Assistant.
+        attr_name: Attributets nyckelnamn.
+
+    Returvärde:
+        Finit flyttal om attributet är giltigt, annars None.
+    """
     if last_state is None:
         return None
-    raw_reset = last_state.attributes.get(ATTR_LAST_RESET)
-    if isinstance(raw_reset, datetime):
-        return dt_util.as_utc(raw_reset)
-    if isinstance(raw_reset, str):
-        parsed = dt_util.parse_datetime(raw_reset)
-        if parsed is not None:
-            return dt_util.as_utc(parsed)
+    raw = last_state.attributes.get(attr_name)
+    if isinstance(raw, bool):
+        return None
+    if isinstance(raw, (int, float, Decimal)):
+        val = float(raw)
+        return val if math.isfinite(val) else None
+    if isinstance(raw, str):
+        try:
+            val = float(raw.strip())
+        except ValueError:
+            return None
+        return val if math.isfinite(val) else None
     return None
 
 
@@ -120,21 +173,29 @@ async def async_setup_entry(
     entry: PowerCostTrackerConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
-    """Skapar och registrerar kostnads-, moms-, energi- och effektsensorerna för en konfigurationspost.
+    """Skapar och registrerar alla sensorer för en konfigurationspost.
 
     Parametrar:
         hass: Home Assistant-instansen.
         entry: Konfigurationsposten med koordinatorn i runtime_data.
         async_add_entities: Callback för att registrera sensorerna.
     """
-    async_add_entities(
-        [
-            PowerCostTrackerCostSensor(entry),
-            PowerCostTrackerCostInclVatSensor(entry),
-            PowerCostTrackerEnergySensor(entry),
-            PowerCostTrackerPowerSensor(entry),
-        ]
-    )
+    entities: list[SensorEntity] = [
+        PowerCostTrackerCostSensor(entry),
+        PowerCostTrackerCostInclVatSensor(entry),
+        PowerCostTrackerCostRateInclVatSensor(entry),
+        PowerCostTrackerEnergySensor(entry),
+        PowerCostTrackerPowerSensor(entry),
+    ]
+    if entry.runtime_data.enable_session_tracker:
+        entities.extend(
+            [
+                PowerCostTrackerSessionDurationSensor(entry),
+                PowerCostTrackerSessionEnergySensor(entry),
+                PowerCostTrackerSessionCostInclVatSensor(entry),
+            ]
+        )
+    async_add_entities(entities)
 
 
 class _PowerCostTrackerSensorBase(SensorEntity):
@@ -161,7 +222,6 @@ class _PowerCostTrackerSensorBase(SensorEntity):
             name=entry.title,
             manufacturer=MANUFACTURER,
             model=MODEL,
-            entry_type=DeviceEntryType.SERVICE,
         )
 
     @callback
@@ -302,12 +362,49 @@ class PowerCostTrackerCostInclVatSensor(_PowerCostTrackerBaseSensor):
             restored_value: Återställd kostnad inklusive moms i SEK, eller None.
             restored_reset: Återställd tidpunkt för senaste nollställning, eller None.
         """
-        # Anropa endast restore_cost_incl_vat med ett finit värde, eller skicka
-        # enbart restored_reset om endast tidsstämpeln återfanns.
         if restored_value is not None:
             self._coordinator.restore_cost_incl_vat(restored_value, restored_reset)
         elif restored_reset is not None:
             self._coordinator.restore_cost_incl_vat(math.nan, restored_reset)
+
+
+class PowerCostTrackerCostRateInclVatSensor(_PowerCostTrackerSensorBase):
+    """Sensor som visar aktuell kostnadstakt inklusive 25 % moms i SEK/h."""
+
+    _attr_translation_key = "cost_rate_incl_vat"
+    _attr_icon = "mdi:cash-clock"
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_native_unit_of_measurement = UNIT_SEK_PER_HOUR
+    _attr_suggested_display_precision = PRECISION_COST
+
+    def __init__(self, entry: PowerCostTrackerConfigEntry) -> None:
+        """Initierar kostnadstaktsensorn inklusive 25 % moms.
+
+        Parametrar:
+            entry: Konfigurationsposten för den aktuella mätpunkten.
+        """
+        super().__init__(entry, "cost_rate_incl_vat")
+
+    @property
+    def native_value(self) -> float | None:
+        """Returnerar aktuell kostnadstakt inklusive 25 % moms i SEK/h, eller None vid paus."""
+        return self._coordinator.cost_rate_incl_vat_sek_per_hour
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Returnerar kostnadstakt exkl. moms, timpris inkl. moms samt aktuell effekt i kW."""
+        return {
+            ATTR_COST_RATE_SEK_PER_HOUR: self._coordinator.cost_rate_sek_per_hour,
+            ATTR_TOTAL_PRICE_INCL_VAT_SEK_PER_KWH: (
+                self._coordinator.total_price_incl_vat_sek_per_kwh
+            ),
+            ATTR_POWER_KW: self._coordinator.power_kw,
+        }
+
+    async def async_added_to_hass(self) -> None:
+        """Prenumererar på koordinatorns uppdateringar när sensorn läggs till i HA."""
+        await super().async_added_to_hass()
+        self._subscribe_to_coordinator()
 
 
 class PowerCostTrackerEnergySensor(_PowerCostTrackerBaseSensor):
@@ -382,4 +479,180 @@ class PowerCostTrackerPowerSensor(_PowerCostTrackerSensorBase):
     async def async_added_to_hass(self) -> None:
         """Prenumererar på koordinatorns uppdateringar när sensorn läggs till i HA."""
         await super().async_added_to_hass()
+        self._subscribe_to_coordinator()
+
+
+class _PowerCostTrackerSessionSensorBase(_PowerCostTrackerSensorBase, RestoreSensor):
+    """Gemensam basklass för körningsspårarens ackumulerande sensorer."""
+
+    _attr_state_class = SensorStateClass.TOTAL
+
+    @property
+    def last_reset(self) -> datetime:
+        """Returnerar UTC-tidsstämpeln då aktuell eller senaste körning startade."""
+        return self._coordinator.session_last_reset
+
+    @callback
+    def _session_common_attributes(self) -> dict[str, Any]:
+        """Returnerar gemensamma attribut för en körningssensor."""
+        return {
+            ATTR_SESSION_ACTIVE: self._coordinator.session_active,
+            ATTR_SESSION_STARTED_AT: (
+                self._coordinator.session_started_at.isoformat()
+                if self._coordinator.session_started_at is not None
+                else None
+            ),
+            ATTR_SESSION_FINISHED_AT: (
+                self._coordinator.session_finished_at.isoformat()
+                if self._coordinator.session_finished_at is not None
+                else None
+            ),
+            ATTR_LAST_RESET: self._coordinator.session_last_reset.isoformat(),
+        }
+
+
+class PowerCostTrackerSessionDurationSensor(_PowerCostTrackerSessionSensorBase):
+    """Sensor som visar hur länge pågående eller senaste körning har pågått i sekunder."""
+
+    _attr_translation_key = "session_duration"
+    _attr_device_class = SensorDeviceClass.DURATION
+    _attr_native_unit_of_measurement = UnitOfTime.SECONDS
+    _attr_suggested_display_precision = PRECISION_DURATION
+
+    def __init__(self, entry: PowerCostTrackerConfigEntry) -> None:
+        """Initierar sensorn för körningstid.
+
+        Parametrar:
+            entry: Konfigurationsposten för den aktuella mätpunkten.
+        """
+        super().__init__(entry, "session_duration")
+
+    @property
+    def native_value(self) -> float:
+        """Returnerar körningstiden i sekunder."""
+        return self._coordinator.session_duration_seconds
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Returnerar körningstid i minuter samt körningens status och tidsstämplar."""
+        return {
+            ATTR_DURATION_MINUTES: round(
+                self._coordinator.session_duration_seconds / 60.0, 2
+            ),
+            **self._session_common_attributes(),
+        }
+
+    async def async_added_to_hass(self) -> None:
+        """Återställer sparad körningstid vid uppstart och prenumererar på koordinatorn."""
+        await super().async_added_to_hass()
+        last_sensor_data = await self.async_get_last_sensor_data()
+        last_state = await self.async_get_last_state()
+
+        restored_value = _parse_restored_float(last_sensor_data, last_state)
+        restored_reset = _parse_restored_last_reset(last_state)
+        started_at = _parse_restored_datetime_attr(last_state, ATTR_SESSION_STARTED_AT)
+        finished_at = _parse_restored_datetime_attr(
+            last_state, ATTR_SESSION_FINISHED_AT
+        )
+        if any(
+            item is not None
+            for item in (restored_value, restored_reset, started_at, finished_at)
+        ):
+            self._coordinator.restore_session_duration(
+                restored_value,
+                restored_reset,
+                started_at,
+                finished_at,
+            )
+
+        self._subscribe_to_coordinator()
+
+
+class PowerCostTrackerSessionEnergySensor(_PowerCostTrackerSessionSensorBase):
+    """Sensor som visar energiförbrukning i kWh för pågående eller senaste körning."""
+
+    _attr_translation_key = "session_energy"
+    _attr_device_class = SensorDeviceClass.ENERGY
+    _attr_native_unit_of_measurement = UnitOfEnergy.KILO_WATT_HOUR
+    _attr_suggested_display_precision = PRECISION_ENERGY
+
+    def __init__(self, entry: PowerCostTrackerConfigEntry) -> None:
+        """Initierar sensorn för körningens energiförbrukning.
+
+        Parametrar:
+            entry: Konfigurationsposten för den aktuella mätpunkten.
+        """
+        super().__init__(entry, "session_energy")
+
+    @property
+    def native_value(self) -> float:
+        """Returnerar körningens energiförbrukning i kWh med full precision."""
+        return self._coordinator.session_energy_kwh
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Returnerar körningens status och tidsstämplar."""
+        return self._session_common_attributes()
+
+    async def async_added_to_hass(self) -> None:
+        """Återställer sparad körningsenergi vid uppstart och prenumererar på koordinatorn."""
+        await super().async_added_to_hass()
+        last_sensor_data = await self.async_get_last_sensor_data()
+        last_state = await self.async_get_last_state()
+
+        restored_value = _parse_restored_float(last_sensor_data, last_state)
+        restored_reset = _parse_restored_last_reset(last_state)
+        if restored_value is not None or restored_reset is not None:
+            self._coordinator.restore_session_energy(restored_value, restored_reset)
+
+        self._subscribe_to_coordinator()
+
+
+class PowerCostTrackerSessionCostInclVatSensor(_PowerCostTrackerSessionSensorBase):
+    """Sensor som visar körningens elkostnad inklusive 25 % moms i SEK."""
+
+    _attr_translation_key = "session_cost_incl_vat"
+    _attr_device_class = SensorDeviceClass.MONETARY
+    _attr_native_unit_of_measurement = CURRENCY_SEK
+    _attr_suggested_display_precision = PRECISION_COST
+
+    def __init__(self, entry: PowerCostTrackerConfigEntry) -> None:
+        """Initierar sensorn för körningens kostnad inklusive 25 % moms.
+
+        Parametrar:
+            entry: Konfigurationsposten för den aktuella mätpunkten.
+        """
+        super().__init__(entry, "session_cost_incl_vat")
+
+    @property
+    def native_value(self) -> float | None:
+        """Returnerar körningens kostnad inklusive 25 % moms i SEK med full precision."""
+        return self._coordinator.session_cost_incl_vat_sek
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Returnerar körningskostnad exkl. moms samt status och tidsstämplar."""
+        return {
+            ATTR_SESSION_COST_EXCL_VAT_SEK: self._coordinator.session_cost_sek,
+            **self._session_common_attributes(),
+        }
+
+    async def async_added_to_hass(self) -> None:
+        """Återställer sparad körningskostnad vid uppstart och prenumererar på koordinatorn."""
+        await super().async_added_to_hass()
+        last_sensor_data = await self.async_get_last_sensor_data()
+        last_state = await self.async_get_last_state()
+
+        restored_value = _parse_restored_float(last_sensor_data, last_state)
+        restored_excl = _parse_restored_float_attr(
+            last_state, ATTR_SESSION_COST_EXCL_VAT_SEK
+        )
+        restored_reset = _parse_restored_last_reset(last_state)
+        if any(
+            item is not None for item in (restored_value, restored_excl, restored_reset)
+        ):
+            self._coordinator.restore_session_cost(
+                restored_value, restored_excl, restored_reset
+            )
+
         self._subscribe_to_coordinator()
