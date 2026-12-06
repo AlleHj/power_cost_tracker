@@ -18,11 +18,17 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
 
 from custom_components.power_cost_tracker.const import (
+    CONF_ENABLE_SESSION_TRACKER,
     CONF_NAME,
     CONF_POWER_ENTITY,
     CONF_PRICE_ENTITY,
+    CONF_SESSION_FINISH_DELAY_MIN,
+    CONF_SESSION_START_THRESHOLD_W,
+    CONF_SESSION_STOP_THRESHOLD_W,
     CONF_SURCHARGE_ENTITY,
     DOMAIN,
+    EVENT_SESSION_FINISHED,
+    EVENT_SESSION_STARTED,
     SERVICE_RESET,
 )
 from custom_components.power_cost_tracker.coordinator import (
@@ -1041,3 +1047,192 @@ async def test_options_flow_add_remove_clear_power_sensors_reloads_and_preserves
     hass.states.async_set("sensor.p2", "5.0", {"unit_of_measurement": "kW"})
     await hass.async_block_till_done()
     assert coord3.power_kw == 0.0
+
+
+async def test_session_tracker_lifecycle_delay_cancel_events_and_reset_isolation(
+    hass: HomeAssistant,
+    enable_custom_integrations_for_test: None,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Verifierar AC-5, AC-6 och AC-7: körningsstart, paus < väntetid, avslut, events och reset-isolering."""
+    freezer.move_to("2026-12-06T12:00:00+00:00")
+    _set_sources(hass, power="0", price="2.00", surcharge=None)
+
+    started_events: list[dict[str, Any]] = []
+    finished_events: list[dict[str, Any]] = []
+    hass.bus.async_listen(
+        EVENT_SESSION_STARTED, lambda ev: started_events.append(dict(ev.data))
+    )
+    hass.bus.async_listen(
+        EVENT_SESSION_FINISHED, lambda ev: finished_events.append(dict(ev.data))
+    )
+
+    entry = _create_entry(
+        with_surcharge=False,
+        options={
+            CONF_ENABLE_SESSION_TRACKER: True,
+            CONF_SESSION_START_THRESHOLD_W: 20.0,
+            CONF_SESSION_STOP_THRESHOLD_W: 5.0,
+            CONF_SESSION_FINISH_DELAY_MIN: 3.0,
+        },
+    )
+    coordinator = await _setup_entry(hass, entry)
+    assert coordinator.session_active is False
+    assert len(started_events) == 0
+
+    # 15 W ligger över stopptröskeln (5 W) men under/på starttröskeln (20 W) -> startar INTE
+    freezer.tick(timedelta(minutes=5))
+    hass.states.async_set("sensor.test_power", "15", {"unit_of_measurement": "W"})
+    await hass.async_block_till_done()
+    assert coordinator.session_active is False
+    assert len(started_events) == 0
+
+    # 2000 W > 20 W startar körningen direkt! (t = 12:06:00)
+    freezer.tick(timedelta(minutes=1))
+    hass.states.async_set("sensor.test_power", "2000", {"unit_of_measurement": "W"})
+    await hass.async_block_till_done()
+
+    assert coordinator.session_active is True
+    assert coordinator.session_waiting_for_finish is False
+    assert len(started_events) == 1
+    assert started_events[0]["entry_id"] == entry.entry_id
+    assert started_events[0]["device_id"] is not None
+    assert started_events[0]["name"] == "Testmätare"
+    assert started_events[0]["power_w"] == pytest.approx(2000.0)
+    assert started_events[0]["start_threshold_w"] == pytest.approx(20.0)
+    assert started_events[0]["stop_threshold_w"] == pytest.approx(5.0)
+
+    # Kör 25 min på 2000 W och gå ner i hysteresbandet (10 W: <= 20 W men > 5 W)
+    # Eftersom 10 W > stopptröskeln (5 W) ska INGEN nedräkning starta!
+    freezer.tick(timedelta(minutes=25))
+    hass.states.async_set("sensor.test_power", "10", {"unit_of_measurement": "W"})
+    await hass.async_block_till_done()
+    assert coordinator.session_active is True
+    assert coordinator.session_waiting_for_finish is False
+
+    # Kör 5 min på 10 W och sjunk sedan till 4 W (<= 5 W stopptröskel) -> nu startar väntetimern!
+    freezer.tick(timedelta(minutes=5))
+    hass.states.async_set("sensor.test_power", "4", {"unit_of_measurement": "W"})
+    await hass.async_block_till_done()
+
+    expected_e_30m = (2.0 * (25.0 / 60.0)) + (0.010 * (5.0 / 60.0))
+    assert coordinator.session_active is True
+    assert coordinator.session_waiting_for_finish is True
+    assert coordinator.session_duration_seconds == pytest.approx(1800.0)
+    assert coordinator.session_energy_kwh == pytest.approx(expected_e_30m)
+
+    # Paus i bara 2 min (< 3 min väntetid) och sedan upp till 8 W (> 5 W stopptröskel, men < 20 W start)
+    # -> avbryter nedräkningen och fortsätter körningen!
+    freezer.tick(timedelta(minutes=2))
+    hass.states.async_set("sensor.test_power", "8", {"unit_of_measurement": "W"})
+    await hass.async_block_till_done()
+
+    assert coordinator.session_active is True
+    assert coordinator.session_waiting_for_finish is False
+    assert len(finished_events) == 0
+
+    # Kör 15 min på 8 W och gå sedan ner till 0 W (<= 5 W)
+    freezer.tick(timedelta(minutes=15))
+    hass.states.async_set("sensor.test_power", "0", {"unit_of_measurement": "W"})
+    await hass.async_block_till_done()
+    assert coordinator.session_waiting_for_finish is True
+
+    # Under väntetiden vid 0 W uppdateras fortfarande körningstiden vid heartbeat
+    freezer.tick(timedelta(seconds=61))
+    async_fire_time_changed_exact(hass, dt_util.utcnow())
+    await hass.async_block_till_done()
+    assert coordinator.session_active is True
+
+    # Låt resterande väntetid (totalt 3 min = 180 s från övergången till 0 W) löpa ut
+    freezer.tick(timedelta(seconds=119))
+    async_fire_time_changed_exact(hass, dt_util.utcnow())
+    await hass.async_block_till_done()
+
+    assert coordinator.session_active is False
+    assert coordinator.session_waiting_for_finish is False
+    assert len(finished_events) == 1
+
+    expected_duration = (25 + 5 + 2 + 15 + 3) * 60.0  # 3000 s = 50.0 min
+    expected_energy = expected_e_30m + (0.004 * (2.0 / 60.0)) + (0.008 * (15.0 / 60.0))
+    expected_cost_excl = expected_energy * 2.0
+    expected_cost_incl = expected_cost_excl * 1.25
+
+    assert coordinator.session_duration_seconds == pytest.approx(expected_duration)
+    assert coordinator.session_energy_kwh == pytest.approx(expected_energy)
+    assert coordinator.session_cost_incl_vat_sek == pytest.approx(expected_cost_incl)
+    assert finished_events[0]["duration_seconds"] == pytest.approx(expected_duration)
+    assert finished_events[0]["duration_minutes"] == pytest.approx(50.0)
+    assert finished_events[0]["energy_kwh"] == pytest.approx(expected_energy)
+    assert finished_events[0]["cost_sek"] == pytest.approx(expected_cost_excl)
+    assert finished_events[0]["cost_incl_vat_sek"] == pytest.approx(expected_cost_incl)
+
+    # AC-7: Nollställning av totalräknarna lämnar senaste körningen helt orörd!
+    await coordinator.async_reset()
+    assert coordinator.total_energy_kwh == 0.0
+    assert coordinator.total_cost_sek == 0.0
+    assert coordinator.session_duration_seconds == pytest.approx(expected_duration)
+    assert coordinator.session_energy_kwh == pytest.approx(expected_energy)
+    assert coordinator.session_cost_incl_vat_sek == pytest.approx(expected_cost_incl)
+
+    # Nästa körning nollställer körningsräknarna automatiskt
+    freezer.tick(timedelta(minutes=10))
+    hass.states.async_set("sensor.test_power", "500", {"unit_of_measurement": "W"})
+    await hass.async_block_till_done()
+    assert coordinator.session_active is True
+    assert coordinator.session_duration_seconds == 0.0
+    assert coordinator.session_energy_kwh == 0.0
+    assert coordinator.session_cost_sek == 0.0
+    assert len(started_events) == 2
+
+
+async def test_session_tracker_zero_delay_unavailable_power_and_initial_active(
+    hass: HomeAssistant,
+    enable_custom_integrations_for_test: None,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Verifierar direktavslut vid 0 min väntetid, bortfall av effektsensor samt start vid redan aktiv effekt."""
+    freezer.move_to("2026-12-06T14:00:00+00:00")
+    _set_sources(hass, power="800", price="1.00", surcharge=None)
+
+    started_events: list[dict[str, Any]] = []
+    finished_events: list[dict[str, Any]] = []
+    hass.bus.async_listen(
+        EVENT_SESSION_STARTED, lambda ev: started_events.append(dict(ev.data))
+    )
+    hass.bus.async_listen(
+        EVENT_SESSION_FINISHED, lambda ev: finished_events.append(dict(ev.data))
+    )
+
+    entry = _create_entry(
+        with_surcharge=False,
+        options={
+            CONF_ENABLE_SESSION_TRACKER: True,
+            CONF_SESSION_START_THRESHOLD_W: 10.0,
+            CONF_SESSION_STOP_THRESHOLD_W: 5.0,
+            CONF_SESSION_FINISH_DELAY_MIN: 0.0,
+        },
+    )
+    coordinator = await _setup_entry(hass, entry)
+
+    # Effekten var redan 800 W vid start -> körningen startade med giltigt device_id
+    assert coordinator.session_active is True
+    assert len(started_events) == 1
+    assert started_events[0]["device_id"] is not None
+
+    # Tillfälligt bortfall av effektsensor avslutar inte pågående körning
+    freezer.tick(timedelta(minutes=15))
+    hass.states.async_set(
+        "sensor.test_power", STATE_UNAVAILABLE, {"unit_of_measurement": "W"}
+    )
+    await hass.async_block_till_done()
+    assert coordinator.session_active is True
+    assert len(finished_events) == 0
+
+    # När effekten återkommer på <= 10 W med 0 min väntetid avslutas körningen direkt
+    freezer.tick(timedelta(minutes=5))
+    hass.states.async_set("sensor.test_power", "0", {"unit_of_measurement": "W"})
+    await hass.async_block_till_done()
+    assert coordinator.session_active is False
+    assert len(finished_events) == 1
+    assert coordinator.session_duration_seconds == pytest.approx(1200.0)
+    assert coordinator.session_energy_kwh == pytest.approx(0.8 * 0.25)

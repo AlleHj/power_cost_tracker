@@ -1,4 +1,4 @@
-# Version: 2026-12-05 - ConfigFlow och OptionsFlow för Power Cost Tracker
+# Version: 2026-12-06 - ConfigFlow och OptionsFlow med separat start- och avslutningströskel
 """Konfigurationsflöde (ConfigFlow och OptionsFlow) för Power Cost Tracker."""
 
 from __future__ import annotations
@@ -18,9 +18,10 @@ from homeassistant.config_entries import (
     ConfigFlowResult,
     OptionsFlow,
 )
-from homeassistant.const import UnitOfEnergy
+from homeassistant.const import UnitOfEnergy, UnitOfPower, UnitOfTime
 from homeassistant.core import HomeAssistant, callback, valid_entity_id
 from homeassistant.helpers.selector import (
+    BooleanSelector,
     EntitySelector,
     EntitySelectorConfig,
     NumberSelector,
@@ -31,20 +32,31 @@ from homeassistant.helpers.selector import (
 
 from .const import (
     ALLOWED_ENTITY_DOMAINS,
+    CONF_ENABLE_SESSION_TRACKER,
     CONF_INITIAL_COST_SEK,
     CONF_INITIAL_ENERGY_KWH,
     CONF_NAME,
     CONF_POWER_ENTITY,
     CONF_PRICE_ENTITY,
+    CONF_SESSION_FINISH_DELAY_MIN,
+    CONF_SESSION_START_THRESHOLD_W,
+    CONF_SESSION_STOP_THRESHOLD_W,
     CONF_SURCHARGE_ENTITY,
     CURRENCY_SEK,
+    DEFAULT_ENABLE_SESSION_TRACKER,
     DEFAULT_INITIAL_COST_SEK,
     DEFAULT_INITIAL_ENERGY_KWH,
+    DEFAULT_SESSION_FINISH_DELAY_MIN,
+    DEFAULT_SESSION_START_THRESHOLD_W,
+    DEFAULT_SESSION_STOP_THRESHOLD_W,
     DOMAIN,
     ERROR_ENTITY_NOT_FOUND,
     ERROR_INVALID_ENTITY_DOMAIN,
     ERROR_INVALID_INITIAL_VALUE,
     ERROR_INVALID_NAME,
+    ERROR_INVALID_SESSION_VALUE,
+    ERROR_STOP_ABOVE_START_THRESHOLD,
+    LEGACY_CONF_SESSION_THRESHOLD_W,
     POWER_ENTITY_DOMAIN,
 )
 from .coordinator import normalize_entity_list
@@ -120,17 +132,17 @@ class _DomainValidatingEntitySelector(EntitySelector):
         return super().__call__(data)
 
 
-class _InitialValueSelector(NumberSelector):
-    """Nummerväljare som överlåter detaljerad värdevalidering till OptionsFlow."""
+class _NonNegativeNumberSelector(NumberSelector):
+    """Nummerväljare som överlåter detaljerad värdevalidering till konfigurationsflödet."""
 
     def __call__(self, data: Any) -> Any:
-        """Släpper igenom råvärden så att OptionsFlow kan sätta fältspecifika fel.
+        """Släpper igenom råvärden så att flödet kan sätta fältspecifika felnycklar.
 
         Parametrar:
             data: Råvärde från användarens formulärinmatning.
 
         Returvärde:
-            Oförändrat värde för vidare validering i _validate_initial_values.
+            Oförändrat värde för vidare validering i flödet.
         """
         if data is None or isinstance(data, (int, float, str)):
             return data
@@ -171,16 +183,16 @@ def _entity_selector(*, allow_empty: bool = False) -> EntitySelector:
     )
 
 
-def _initial_number_selector(unit: str) -> NumberSelector:
-    """Skapar en nummerväljare i boxläge för historiskt startvärde.
+def _non_negative_number_selector(unit: str) -> NumberSelector:
+    """Skapar en nummerväljare i boxläge för icke-negativa talvärden.
 
     Parametrar:
-        unit: Visningsenhet i UI (t.ex. 'kWh' eller 'SEK').
+        unit: Visningsenhet i UI (t.ex. 'kWh', 'SEK', 'W' eller 'min').
 
     Returvärde:
         Konfigurerad NumberSelector-instans.
     """
-    return _InitialValueSelector(
+    return _NonNegativeNumberSelector(
         NumberSelectorConfig(
             min=0.0,
             step="any",
@@ -211,10 +223,30 @@ def _build_entity_schema(
     if include_initial_values:
         fields[
             vol.Optional(CONF_INITIAL_ENERGY_KWH, default=DEFAULT_INITIAL_ENERGY_KWH)
-        ] = _initial_number_selector(UnitOfEnergy.KILO_WATT_HOUR)
+        ] = _non_negative_number_selector(UnitOfEnergy.KILO_WATT_HOUR)
         fields[
             vol.Optional(CONF_INITIAL_COST_SEK, default=DEFAULT_INITIAL_COST_SEK)
-        ] = _initial_number_selector(CURRENCY_SEK)
+        ] = _non_negative_number_selector(CURRENCY_SEK)
+    fields[
+        vol.Optional(
+            CONF_ENABLE_SESSION_TRACKER, default=DEFAULT_ENABLE_SESSION_TRACKER
+        )
+    ] = BooleanSelector()
+    fields[
+        vol.Optional(
+            CONF_SESSION_START_THRESHOLD_W, default=DEFAULT_SESSION_START_THRESHOLD_W
+        )
+    ] = _non_negative_number_selector(UnitOfPower.WATT)
+    fields[
+        vol.Optional(
+            CONF_SESSION_STOP_THRESHOLD_W, default=DEFAULT_SESSION_STOP_THRESHOLD_W
+        )
+    ] = _non_negative_number_selector(UnitOfPower.WATT)
+    fields[
+        vol.Optional(
+            CONF_SESSION_FINISH_DELAY_MIN, default=DEFAULT_SESSION_FINISH_DELAY_MIN
+        )
+    ] = _non_negative_number_selector(UnitOfTime.MINUTES)
     return vol.Schema(fields)
 
 
@@ -289,7 +321,7 @@ def _validate_entities(
 
 
 def _parse_non_negative_float(raw_value: Any, default: float) -> float | None:
-    """Tolkar ett startvärde till ett finit icke-negativt flyttal, eller None vid fel.
+    """Tolkar ett formulärvärde till ett finit icke-negativt flyttal, eller None vid fel.
 
     Parametrar:
         raw_value: Råvärde från formuläret (None, sträng, int eller float).
@@ -347,6 +379,50 @@ def _validate_initial_values(
     return errors, cleaned
 
 
+def _validate_session_settings(
+    user_input: dict[str, Any],
+) -> tuple[dict[str, str], dict[str, Any]]:
+    """Validerar starttröskel, avslutningströskel och väntetid för körningsspåraren.
+
+    Säkerställer att alla tal är icke-negativa finita flyttal samt att
+    avslutningströskeln inte överstiger starttröskeln.
+
+    Parametrar:
+        user_input: Användarens inskickade formulärdata.
+
+    Returvärde:
+        En tupel (errors, cleaned) med eventuella fältfel och rensade inställningar.
+    """
+    errors: dict[str, str] = {}
+    cleaned: dict[str, Any] = {
+        CONF_ENABLE_SESSION_TRACKER: bool(
+            user_input.get(CONF_ENABLE_SESSION_TRACKER, DEFAULT_ENABLE_SESSION_TRACKER)
+        )
+    }
+
+    for field, default in (
+        (CONF_SESSION_START_THRESHOLD_W, DEFAULT_SESSION_START_THRESHOLD_W),
+        (CONF_SESSION_STOP_THRESHOLD_W, DEFAULT_SESSION_STOP_THRESHOLD_W),
+        (CONF_SESSION_FINISH_DELAY_MIN, DEFAULT_SESSION_FINISH_DELAY_MIN),
+    ):
+        parsed = _parse_non_negative_float(user_input.get(field), default)
+        if parsed is None:
+            errors[field] = ERROR_INVALID_SESSION_VALUE
+        else:
+            cleaned[field] = parsed
+
+    # Avslutningströskeln får aldrig vara högre än starttröskeln.
+    if (
+        CONF_SESSION_START_THRESHOLD_W in cleaned
+        and CONF_SESSION_STOP_THRESHOLD_W in cleaned
+        and cleaned[CONF_SESSION_STOP_THRESHOLD_W]
+        > cleaned[CONF_SESSION_START_THRESHOLD_W]
+    ):
+        errors[CONF_SESSION_STOP_THRESHOLD_W] = ERROR_STOP_ABOVE_START_THRESHOLD
+
+    return errors, cleaned
+
+
 def _suggested_values_from_input(user_input: dict[str, Any]) -> dict[str, Any]:
     """Filtrerar bort tomma valfria strängar inför förifyllning vid formulärfel.
 
@@ -354,7 +430,7 @@ def _suggested_values_from_input(user_input: dict[str, Any]) -> dict[str, Any]:
         user_input: Användarens senaste formulärdata.
 
     Returvärde:
-        Ordbok med föreslagna fältvärden (behåller numeriska nollvärden).
+        Ordbok med föreslagna fältvärden (behåller numeriska nollvärden och bool).
     """
     return {
         key: value
@@ -368,7 +444,8 @@ def _current_options_with_fallback(config_entry: ConfigEntry) -> dict[str, Any]:
 
     Om options redan har sparats utan surcharge_entity ska fältet inte falla
     tillbaka till ett gammalt värde i entry.data, eftersom användaren aktivt
-    rensade påslagsentiteten. Startvärdena förifylls med aktuellt värde eller 0.0.
+    rensade påslagsentiteten. Startvärden och körningsinställningar förifylls
+    med aktuellt sparat värde eller respektive standardvärde.
 
     Parametrar:
         config_entry: Befintlig konfigurationspost.
@@ -403,11 +480,48 @@ def _current_options_with_fallback(config_entry: ConfigEntry) -> dict[str, Any]:
         CONF_INITIAL_COST_SEK,
         data.get(CONF_INITIAL_COST_SEK, DEFAULT_INITIAL_COST_SEK),
     )
+    raw_enable_session = options.get(
+        CONF_ENABLE_SESSION_TRACKER,
+        data.get(CONF_ENABLE_SESSION_TRACKER, DEFAULT_ENABLE_SESSION_TRACKER),
+    )
+    raw_start_threshold_w = options.get(
+        CONF_SESSION_START_THRESHOLD_W,
+        data.get(
+            CONF_SESSION_START_THRESHOLD_W,
+            options.get(
+                LEGACY_CONF_SESSION_THRESHOLD_W,
+                data.get(
+                    LEGACY_CONF_SESSION_THRESHOLD_W, DEFAULT_SESSION_START_THRESHOLD_W
+                ),
+            ),
+        ),
+    )
+    start_threshold_w = _parse_non_negative_float(
+        raw_start_threshold_w, DEFAULT_SESSION_START_THRESHOLD_W
+    )
+    resolved_start = (
+        start_threshold_w
+        if start_threshold_w is not None
+        else DEFAULT_SESSION_START_THRESHOLD_W
+    )
+    default_stop = min(DEFAULT_SESSION_STOP_THRESHOLD_W, resolved_start)
+    raw_stop_threshold_w = options.get(
+        CONF_SESSION_STOP_THRESHOLD_W,
+        data.get(CONF_SESSION_STOP_THRESHOLD_W, default_stop),
+    )
+    raw_finish_delay = options.get(
+        CONF_SESSION_FINISH_DELAY_MIN,
+        data.get(CONF_SESSION_FINISH_DELAY_MIN, DEFAULT_SESSION_FINISH_DELAY_MIN),
+    )
 
     initial_energy = _parse_non_negative_float(
         raw_initial_energy, DEFAULT_INITIAL_ENERGY_KWH
     )
     initial_cost = _parse_non_negative_float(raw_initial_cost, DEFAULT_INITIAL_COST_SEK)
+    stop_threshold_w = _parse_non_negative_float(raw_stop_threshold_w, default_stop)
+    finish_delay = _parse_non_negative_float(
+        raw_finish_delay, DEFAULT_SESSION_FINISH_DELAY_MIN
+    )
 
     suggested: dict[str, Any] = {
         CONF_POWER_ENTITY: power_entities,
@@ -416,6 +530,20 @@ def _current_options_with_fallback(config_entry: ConfigEntry) -> dict[str, Any]:
         ),
         CONF_INITIAL_COST_SEK: (
             initial_cost if initial_cost is not None else DEFAULT_INITIAL_COST_SEK
+        ),
+        CONF_ENABLE_SESSION_TRACKER: (
+            raw_enable_session
+            if isinstance(raw_enable_session, bool)
+            else DEFAULT_ENABLE_SESSION_TRACKER
+        ),
+        CONF_SESSION_START_THRESHOLD_W: resolved_start,
+        CONF_SESSION_STOP_THRESHOLD_W: (
+            stop_threshold_w if stop_threshold_w is not None else default_stop
+        ),
+        CONF_SESSION_FINISH_DELAY_MIN: (
+            finish_delay
+            if finish_delay is not None
+            else DEFAULT_SESSION_FINISH_DELAY_MIN
         ),
     }
     if price_entity:
@@ -467,12 +595,15 @@ class PowerCostTrackerConfigFlow(ConfigFlow, domain=DOMAIN):
                 errors[CONF_NAME] = ERROR_INVALID_NAME
 
             entity_errors, cleaned_entities = _validate_entities(self.hass, user_input)
+            session_errors, cleaned_session = _validate_session_settings(user_input)
             errors.update(entity_errors)
+            errors.update(session_errors)
 
             if not errors:
                 entry_data: dict[str, Any] = {
                     CONF_NAME: name,
                     **cleaned_entities,
+                    **cleaned_session,
                 }
                 return self.async_create_entry(title=name, data=entry_data)
 
@@ -490,12 +621,12 @@ class PowerCostTrackerConfigFlow(ConfigFlow, domain=DOMAIN):
 
 
 class PowerCostTrackerOptionsFlow(OptionsFlow):
-    """Hanterar byte av källentiteter och historiska startvärden i efterhand."""
+    """Hanterar byte av källentiteter, startvärden och körningsspårare i efterhand."""
 
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Visar och validerar formuläret för källentiteter och startvärden.
+        """Visar och validerar formuläret för källentiteter, startvärden och körningar.
 
         Parametrar:
             user_input: Inskickade nya inställningar, eller None vid första visning.
@@ -511,12 +642,14 @@ class PowerCostTrackerOptionsFlow(OptionsFlow):
         if user_input is not None:
             entity_errors, cleaned_entities = _validate_entities(self.hass, user_input)
             initial_errors, cleaned_initials = _validate_initial_values(user_input)
+            session_errors, cleaned_session = _validate_session_settings(user_input)
             errors.update(entity_errors)
             errors.update(initial_errors)
+            errors.update(session_errors)
 
             if not errors:
                 return self.async_create_entry(
-                    data={**cleaned_entities, **cleaned_initials}
+                    data={**cleaned_entities, **cleaned_initials, **cleaned_session}
                 )
 
             suggested = _suggested_values_from_input(user_input)

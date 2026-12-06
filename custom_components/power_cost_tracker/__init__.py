@@ -1,23 +1,64 @@
-# Version: 2026-12-05 - Initieringsmodul och livscykel för Power Cost Tracker
+# Version: 2026-12-06 - Initieringsmodul med enhetsmigrering och körningsstädning
 """Initieringsmodul för integrationen Power Cost Tracker."""
 
 from __future__ import annotations
 
-from typing import cast
+from typing import Final, cast
 
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
-from homeassistant.core import HomeAssistant, ServiceCall
+from homeassistant.core import HomeAssistant, ServiceCall, callback
 from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import service
 from homeassistant.helpers.typing import ConfigType
 
 from .const import DOMAIN, PLATFORMS, SERVICE_RESET
-from .coordinator import PowerCostTrackerCoordinator, resolve_initial_values
+from .coordinator import (
+    PowerCostTrackerCoordinator,
+    resolve_entry_device,
+    resolve_initial_values,
+)
 
 type PowerCostTrackerConfigEntry = ConfigEntry[PowerCostTrackerCoordinator]
 
 # Integrationen konfigureras uteslutande via UI-flödet (ConfigEntry), utan YAML.
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
+
+_SESSION_UNIQUE_ID_SUFFIXES: Final[tuple[str, ...]] = (
+    "_session_active",
+    "_session_duration",
+    "_session_energy",
+    "_session_cost_incl_vat",
+)
+
+
+@callback
+def _cleanup_disabled_session_entities(hass: HomeAssistant, entry_id: str) -> None:
+    """Rensar bort körningsentiteter ur entity_registry när körningsspåraren är avstängd.
+
+    Parametrar:
+        hass: Home Assistant-instansen.
+        entry_id: Konfigurationspostens unika entry_id.
+    """
+    ent_reg = er.async_get(hass)
+    for ent_entry in list(er.async_entries_for_config_entry(ent_reg, entry_id)):
+        if ent_entry.unique_id.endswith(_SESSION_UNIQUE_ID_SUFFIXES):
+            ent_reg.async_remove(ent_entry.entity_id)
+
+
+@callback
+def _migrate_device_entry_type(hass: HomeAssistant, entry_id: str) -> None:
+    """Uppdaterar eventuell äldre enhet av typen SERVICE till vanlig enhet (entry_type=None).
+
+    Parametrar:
+        hass: Home Assistant-instansen.
+        entry_id: Konfigurationspostens unika entry_id.
+    """
+    dev_reg = dr.async_get(hass)
+    device = resolve_entry_device(hass, entry_id)
+    if device is not None and device.entry_type is not None:
+        dev_reg.async_update_device(device.id, entry_type=None)
 
 
 async def _async_update_listener(
@@ -95,6 +136,10 @@ async def async_setup_entry(
     """
     coordinator = PowerCostTrackerCoordinator(hass, entry)
     entry.runtime_data = coordinator
+
+    if not coordinator.enable_session_tracker:
+        _cleanup_disabled_session_entities(hass, entry.entry_id)
+
     coordinator.async_start()
 
     # Registrera städning av lyssnare/timers och omladdningslyssnare på entryn
@@ -103,6 +148,8 @@ async def async_setup_entry(
     entry.async_on_unload(entry.add_update_listener(_async_update_listener))
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    _migrate_device_entry_type(hass, entry.entry_id)
+    coordinator.async_evaluate_initial_session()
 
     return True
 

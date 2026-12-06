@@ -4,4 +4,5 @@ reset:
       integration: power_cost_tracker
       domain:
         - sensor
+        - binary_sensor
         - button

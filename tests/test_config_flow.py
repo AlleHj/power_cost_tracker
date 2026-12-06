@@ -1,5 +1,5 @@
-# Version: 2026-12-05 - Tester för ConfigFlow och OptionsFlow (Task 2, 7, 8 / AC-2, AC-3, AC-16, AC-17)
-"""Tests for Power Cost Tracker config flow and options flow."""
+# Version: 2026-12-06 - Tester för ConfigFlow och OptionsFlow inklusive körningsspårare
+"""Tester för Power Cost Trackers konfigurationsflöde och alternativflöde."""
 
 from __future__ import annotations
 
@@ -16,17 +16,27 @@ from homeassistant.data_entry_flow import FlowResultType, InvalidData
 from homeassistant.helpers import selector
 
 from custom_components.power_cost_tracker.const import (
+    CONF_ENABLE_SESSION_TRACKER,
     CONF_INITIAL_COST_SEK,
     CONF_INITIAL_ENERGY_KWH,
     CONF_NAME,
     CONF_POWER_ENTITY,
     CONF_PRICE_ENTITY,
+    CONF_SESSION_FINISH_DELAY_MIN,
+    CONF_SESSION_START_THRESHOLD_W,
+    CONF_SESSION_STOP_THRESHOLD_W,
     CONF_SURCHARGE_ENTITY,
+    DEFAULT_ENABLE_SESSION_TRACKER,
+    DEFAULT_SESSION_FINISH_DELAY_MIN,
+    DEFAULT_SESSION_START_THRESHOLD_W,
+    DEFAULT_SESSION_STOP_THRESHOLD_W,
     DOMAIN,
     ERROR_ENTITY_NOT_FOUND,
     ERROR_INVALID_ENTITY_DOMAIN,
     ERROR_INVALID_INITIAL_VALUE,
     ERROR_INVALID_NAME,
+    ERROR_INVALID_SESSION_VALUE,
+    ERROR_STOP_ABOVE_START_THRESHOLD,
 )
 from tests.ha_compat import MockConfigEntry
 
@@ -36,7 +46,7 @@ COMPONENT_DIR = (
 
 
 def _register_default_entities(hass: HomeAssistant) -> None:
-    """Register valid source entities in hass.states."""
+    """Registrerar giltiga källentiteter i hass.states inför tester."""
     hass.states.async_set("sensor.dryer_power", "1500", {"unit_of_measurement": "W"})
     hass.states.async_set("sensor.washer_power", "800", {"unit_of_measurement": "W"})
     hass.states.async_set(
@@ -57,7 +67,7 @@ def _register_default_entities(hass: HomeAssistant) -> None:
 
 
 def test_all_component_python_files_have_version_header() -> None:
-    """Verify every Python file in the integration starts with # Version: YYYY-MM-DD."""
+    """Verifierar att varje Python-fil i komponenten inleds med # Version: YYYY-MM-DD."""
     py_files = sorted(COMPONENT_DIR.glob("*.py"))
     assert py_files
     for py_file in py_files:
@@ -71,7 +81,7 @@ async def test_config_flow_shows_initial_form_and_serializes_schema(
     hass: HomeAssistant,
     enable_custom_integrations_for_test: None,
 ) -> None:
-    """Verify initial user form is shown with expected fields and selectors."""
+    """Verifierar att initialt formulär visas med alla fält och selektorer."""
     result = await hass.config_entries.flow.async_init(
         DOMAIN, context={"source": config_entries.SOURCE_USER}
     )
@@ -89,8 +99,24 @@ async def test_config_flow_shows_initial_form_and_serializes_schema(
         CONF_POWER_ENTITY,
         CONF_PRICE_ENTITY,
         CONF_SURCHARGE_ENTITY,
+        CONF_ENABLE_SESSION_TRACKER,
+        CONF_SESSION_START_THRESHOLD_W,
+        CONF_SESSION_STOP_THRESHOLD_W,
+        CONF_SESSION_FINISH_DELAY_MIN,
     ]
     assert isinstance(schema_fields[CONF_NAME], selector.TextSelector)
+    assert isinstance(
+        schema_fields[CONF_ENABLE_SESSION_TRACKER], selector.BooleanSelector
+    )
+    assert isinstance(
+        schema_fields[CONF_SESSION_START_THRESHOLD_W], selector.NumberSelector
+    )
+    assert isinstance(
+        schema_fields[CONF_SESSION_STOP_THRESHOLD_W], selector.NumberSelector
+    )
+    assert isinstance(
+        schema_fields[CONF_SESSION_FINISH_DELAY_MIN], selector.NumberSelector
+    )
 
     power_sel = schema_fields[CONF_POWER_ENTITY]
     assert isinstance(power_sel, selector.EntitySelector)
@@ -112,7 +138,7 @@ async def test_config_flow_success_without_surcharge_and_trimmed_name(
     hass: HomeAssistant,
     enable_custom_integrations_for_test: None,
 ) -> None:
-    """Verify creating a config entry without optional surcharge trims the name."""
+    """Verifierar att ny post utan påslag trimmar namnet och sätter standardvärden för körningsspårare."""
     _register_default_entities(hass)
 
     result = await hass.config_entries.flow.async_init(
@@ -133,8 +159,77 @@ async def test_config_flow_success_without_surcharge_and_trimmed_name(
         CONF_NAME: "Torktumlare",
         CONF_POWER_ENTITY: ["sensor.dryer_power"],
         CONF_PRICE_ENTITY: "sensor.nordpool_price",
+        CONF_ENABLE_SESSION_TRACKER: DEFAULT_ENABLE_SESSION_TRACKER,
+        CONF_SESSION_START_THRESHOLD_W: DEFAULT_SESSION_START_THRESHOLD_W,
+        CONF_SESSION_STOP_THRESHOLD_W: DEFAULT_SESSION_STOP_THRESHOLD_W,
+        CONF_SESSION_FINISH_DELAY_MIN: DEFAULT_SESSION_FINISH_DELAY_MIN,
     }
     assert CONF_SURCHARGE_ENTITY not in result2["data"]
+
+
+async def test_config_flow_with_enabled_session_tracker_and_validation(
+    hass: HomeAssistant,
+    enable_custom_integrations_for_test: None,
+) -> None:
+    """Verifierar konfiguration av körningsspårare samt felnyckeln invalid_session_value."""
+    _register_default_entities(hass)
+
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": config_entries.SOURCE_USER}
+    )
+    bad = await hass.config_entries.flow.async_configure(
+        result["flow_id"],
+        user_input={
+            CONF_NAME: "Tvättmaskin",
+            CONF_POWER_ENTITY: ["sensor.washer_power"],
+            CONF_PRICE_ENTITY: "sensor.nordpool_price",
+            CONF_ENABLE_SESSION_TRACKER: True,
+            CONF_SESSION_START_THRESHOLD_W: -1.0,
+            CONF_SESSION_STOP_THRESHOLD_W: "ej_tal",
+            CONF_SESSION_FINISH_DELAY_MIN: "ogiltig",
+        },
+    )
+    assert bad["type"] is FlowResultType.FORM
+    assert bad["errors"] == {
+        CONF_SESSION_START_THRESHOLD_W: ERROR_INVALID_SESSION_VALUE,
+        CONF_SESSION_STOP_THRESHOLD_W: ERROR_INVALID_SESSION_VALUE,
+        CONF_SESSION_FINISH_DELAY_MIN: ERROR_INVALID_SESSION_VALUE,
+    }
+
+    stop_too_high = await hass.config_entries.flow.async_configure(
+        result["flow_id"],
+        user_input={
+            CONF_NAME: "Tvättmaskin",
+            CONF_POWER_ENTITY: ["sensor.washer_power"],
+            CONF_PRICE_ENTITY: "sensor.nordpool_price",
+            CONF_ENABLE_SESSION_TRACKER: True,
+            CONF_SESSION_START_THRESHOLD_W: 10.0,
+            CONF_SESSION_STOP_THRESHOLD_W: 20.0,
+            CONF_SESSION_FINISH_DELAY_MIN: 3.0,
+        },
+    )
+    assert stop_too_high["type"] is FlowResultType.FORM
+    assert stop_too_high["errors"] == {
+        CONF_SESSION_STOP_THRESHOLD_W: ERROR_STOP_ABOVE_START_THRESHOLD,
+    }
+
+    good = await hass.config_entries.flow.async_configure(
+        result["flow_id"],
+        user_input={
+            CONF_NAME: "Tvättmaskin",
+            CONF_POWER_ENTITY: ["sensor.washer_power"],
+            CONF_PRICE_ENTITY: "sensor.nordpool_price",
+            CONF_ENABLE_SESSION_TRACKER: True,
+            CONF_SESSION_START_THRESHOLD_W: "18,5",
+            CONF_SESSION_STOP_THRESHOLD_W: "4,5",
+            CONF_SESSION_FINISH_DELAY_MIN: 4,
+        },
+    )
+    assert good["type"] is FlowResultType.CREATE_ENTRY
+    assert good["data"][CONF_ENABLE_SESSION_TRACKER] is True
+    assert good["data"][CONF_SESSION_START_THRESHOLD_W] == pytest.approx(18.5)
+    assert good["data"][CONF_SESSION_STOP_THRESHOLD_W] == pytest.approx(4.5)
+    assert good["data"][CONF_SESSION_FINISH_DELAY_MIN] == pytest.approx(4.0)
 
 
 @pytest.mark.parametrize("empty_surcharge", ["", "   ", None])
@@ -143,7 +238,7 @@ async def test_config_flow_success_with_empty_surcharge_omits_key(
     enable_custom_integrations_for_test: None,
     empty_surcharge: str | None,
 ) -> None:
-    """Verify empty or None surcharge_entity is omitted from saved entry data."""
+    """Verifierar att tom eller None surcharge_entity utelämnas i sparad entry-data."""
     _register_default_entities(hass)
 
     result = await hass.config_entries.flow.async_init(
@@ -167,7 +262,7 @@ async def test_config_flow_success_with_input_numbers_and_multiple_instances(
     hass: HomeAssistant,
     enable_custom_integrations_for_test: None,
 ) -> None:
-    """Verify input_number entities work and multiple instances can be created."""
+    """Verifierar att input_number fungerar för pris/påslag och att flera instanser kan skapas."""
     _register_default_entities(hass)
 
     first = await hass.config_entries.flow.async_init(
@@ -188,6 +283,10 @@ async def test_config_flow_success_with_input_numbers_and_multiple_instances(
         CONF_POWER_ENTITY: ["sensor.dryer_power"],
         CONF_PRICE_ENTITY: "input_number.fixed_price",
         CONF_SURCHARGE_ENTITY: "input_number.extra_surcharge",
+        CONF_ENABLE_SESSION_TRACKER: False,
+        CONF_SESSION_START_THRESHOLD_W: 10.0,
+        CONF_SESSION_STOP_THRESHOLD_W: 5.0,
+        CONF_SESSION_FINISH_DELAY_MIN: 3.0,
     }
 
     second = await hass.config_entries.flow.async_init(
@@ -212,7 +311,7 @@ async def test_config_flow_accepts_unavailable_or_unknown_existing_entities(
     enable_custom_integrations_for_test: None,
     initial_state: str,
 ) -> None:
-    """Verify existing entities with unavailable/unknown states are accepted."""
+    """Verifierar att befintliga entiteter med tillståndet unavailable/unknown accepteras."""
     hass.states.async_set("sensor.temp_power", initial_state)
     hass.states.async_set("sensor.temp_price", initial_state)
     hass.states.async_set("sensor.temp_surcharge", initial_state)
@@ -240,7 +339,7 @@ async def test_config_flow_invalid_name_error(
     enable_custom_integrations_for_test: None,
     invalid_name: str,
 ) -> None:
-    """Verify empty or whitespace-only name produces invalid_name error."""
+    """Verifierar att tomt namn ger felnyckeln invalid_name."""
     _register_default_entities(hass)
 
     result = await hass.config_entries.flow.async_init(
@@ -268,7 +367,7 @@ async def test_config_flow_entity_not_found_error(
     enable_custom_integrations_for_test: None,
     missing_field: str,
 ) -> None:
-    """Verify missing entities report entity_not_found on the respective field."""
+    """Verifierar att saknade entiteter rapporterar entity_not_found på rätt fält."""
     _register_default_entities(hass)
 
     user_input: dict[str, Any] = {
@@ -308,7 +407,7 @@ async def test_config_flow_invalid_entity_domain_error(
     bad_field: str,
     bad_entity: str | list[str],
 ) -> None:
-    """Verify unsupported entity domains report invalid_entity_domain."""
+    """Verifierar att ogiltiga entitetsdomäner rapporterar invalid_entity_domain."""
     _register_default_entities(hass)
     if isinstance(bad_entity, str):
         hass.states.async_set(bad_entity, "on")
@@ -333,7 +432,7 @@ async def test_config_flow_invalid_entity_domain_error(
 
 
 def _extract_suggested_values(schema: Any) -> dict[str, Any]:
-    """Extract suggested_value mappings from a voluptuous schema."""
+    """Extraherar suggested_value från ett Voluptuous-schema."""
     suggested: dict[str, Any] = {}
     for marker in schema.schema:
         if marker.description and "suggested_value" in marker.description:
@@ -345,7 +444,7 @@ async def test_options_flow_prefills_from_data_and_updates_entities(
     hass: HomeAssistant,
     enable_custom_integrations_for_test: None,
 ) -> None:
-    """Verify OptionsFlow pre-fills from entry.data and saves updated options."""
+    """Verifierar att OptionsFlow förifyller från entry.data och sparar uppdateringar inkl. körningsspårare."""
     _register_default_entities(hass)
 
     entry = MockConfigEntry(
@@ -370,6 +469,10 @@ async def test_options_flow_prefills_from_data_and_updates_entities(
         CONF_SURCHARGE_ENTITY: "sensor.grid_surcharge",
         CONF_INITIAL_ENERGY_KWH: 0.0,
         CONF_INITIAL_COST_SEK: 0.0,
+        CONF_ENABLE_SESSION_TRACKER: False,
+        CONF_SESSION_START_THRESHOLD_W: 10.0,
+        CONF_SESSION_STOP_THRESHOLD_W: 5.0,
+        CONF_SESSION_FINISH_DELAY_MIN: 3.0,
     }
 
     result2 = await hass.config_entries.options.async_configure(
@@ -378,6 +481,10 @@ async def test_options_flow_prefills_from_data_and_updates_entities(
             CONF_POWER_ENTITY: ["sensor.dryer_power", "sensor.washer_power"],
             CONF_PRICE_ENTITY: "input_number.fixed_price",
             CONF_SURCHARGE_ENTITY: "input_number.extra_surcharge",
+            CONF_ENABLE_SESSION_TRACKER: True,
+            CONF_SESSION_START_THRESHOLD_W: 25.0,
+            CONF_SESSION_STOP_THRESHOLD_W: 6.0,
+            CONF_SESSION_FINISH_DELAY_MIN: 5.0,
         },
     )
 
@@ -388,6 +495,10 @@ async def test_options_flow_prefills_from_data_and_updates_entities(
         CONF_SURCHARGE_ENTITY: "input_number.extra_surcharge",
         CONF_INITIAL_ENERGY_KWH: 0.0,
         CONF_INITIAL_COST_SEK: 0.0,
+        CONF_ENABLE_SESSION_TRACKER: True,
+        CONF_SESSION_START_THRESHOLD_W: 25.0,
+        CONF_SESSION_STOP_THRESHOLD_W: 6.0,
+        CONF_SESSION_FINISH_DELAY_MIN: 5.0,
     }
 
 
@@ -411,7 +522,6 @@ async def test_options_flow_clear_surcharge_does_not_fallback_to_data(
     )
     entry.add_to_hass(hass)
 
-    # First options flow: clear surcharge_entity
     result = await hass.config_entries.options.async_init(entry.entry_id)
     result2 = await hass.config_entries.options.async_configure(
         result["flow_id"],
@@ -427,10 +537,13 @@ async def test_options_flow_clear_surcharge_does_not_fallback_to_data(
         CONF_PRICE_ENTITY: "sensor.nordpool_price",
         CONF_INITIAL_ENERGY_KWH: 0.0,
         CONF_INITIAL_COST_SEK: 0.0,
+        CONF_ENABLE_SESSION_TRACKER: False,
+        CONF_SESSION_START_THRESHOLD_W: 10.0,
+        CONF_SESSION_STOP_THRESHOLD_W: 5.0,
+        CONF_SESSION_FINISH_DELAY_MIN: 3.0,
     }
     assert CONF_SURCHARGE_ENTITY not in entry.options
 
-    # Second options flow: surcharge_entity must remain cleared (no fallback to entry.data)
     reopened = await hass.config_entries.options.async_init(entry.entry_id)
     assert reopened["type"] is FlowResultType.FORM
     suggested = _extract_suggested_values(reopened["data_schema"])
@@ -439,6 +552,10 @@ async def test_options_flow_clear_surcharge_does_not_fallback_to_data(
         CONF_PRICE_ENTITY: "sensor.nordpool_price",
         CONF_INITIAL_ENERGY_KWH: 0.0,
         CONF_INITIAL_COST_SEK: 0.0,
+        CONF_ENABLE_SESSION_TRACKER: False,
+        CONF_SESSION_START_THRESHOLD_W: 10.0,
+        CONF_SESSION_STOP_THRESHOLD_W: 5.0,
+        CONF_SESSION_FINISH_DELAY_MIN: 3.0,
     }
     assert CONF_SURCHARGE_ENTITY not in suggested
 
@@ -447,7 +564,7 @@ async def test_options_flow_validation_errors_and_suggested_preservation(
     hass: HomeAssistant,
     enable_custom_integrations_for_test: None,
 ) -> None:
-    """Verify OptionsFlow validates missing entities and invalid domains."""
+    """Verifierar att OptionsFlow validerar saknade entiteter, domänfel och sessionsfel."""
     _register_default_entities(hass)
     hass.states.async_set("light.living_room", "on")
 
@@ -465,24 +582,30 @@ async def test_options_flow_validation_errors_and_suggested_preservation(
 
     result = await hass.config_entries.options.async_init(entry.entry_id)
 
-    # entity_not_found
     missing = await hass.config_entries.options.async_configure(
         result["flow_id"],
         user_input={
             CONF_POWER_ENTITY: ["sensor.missing"],
             CONF_PRICE_ENTITY: "sensor.nordpool_price",
+            CONF_SESSION_START_THRESHOLD_W: -5.0,
         },
     )
     assert missing["type"] is FlowResultType.FORM
-    assert missing["errors"] == {CONF_POWER_ENTITY: ERROR_ENTITY_NOT_FOUND}
+    assert missing["errors"] == {
+        CONF_POWER_ENTITY: ERROR_ENTITY_NOT_FOUND,
+        CONF_SESSION_START_THRESHOLD_W: ERROR_INVALID_SESSION_VALUE,
+    }
     assert _extract_suggested_values(missing["data_schema"]) == {
         CONF_POWER_ENTITY: ["sensor.missing"],
         CONF_PRICE_ENTITY: "sensor.nordpool_price",
         CONF_INITIAL_ENERGY_KWH: 0.0,
         CONF_INITIAL_COST_SEK: 0.0,
+        CONF_ENABLE_SESSION_TRACKER: False,
+        CONF_SESSION_START_THRESHOLD_W: -5.0,
+        CONF_SESSION_STOP_THRESHOLD_W: 5.0,
+        CONF_SESSION_FINISH_DELAY_MIN: 3.0,
     }
 
-    # invalid_entity_domain
     wrong_domain = await hass.config_entries.options.async_configure(
         result["flow_id"],
         user_input={
@@ -502,7 +625,7 @@ async def test_options_flow_accepts_unavailable_entities(
     hass: HomeAssistant,
     enable_custom_integrations_for_test: None,
 ) -> None:
-    """Verify OptionsFlow accepts existing entities in unavailable/unknown state."""
+    """Verifierar att OptionsFlow accepterar befintliga entiteter i läget unavailable/unknown."""
     hass.states.async_set("sensor.dryer_power", STATE_UNAVAILABLE)
     hass.states.async_set("sensor.nordpool_price", STATE_UNKNOWN)
     hass.states.async_set("sensor.new_power", STATE_UNAVAILABLE)
@@ -533,6 +656,10 @@ async def test_options_flow_accepts_unavailable_entities(
         CONF_PRICE_ENTITY: "sensor.nordpool_price",
         CONF_INITIAL_ENERGY_KWH: 0.0,
         CONF_INITIAL_COST_SEK: 0.0,
+        CONF_ENABLE_SESSION_TRACKER: False,
+        CONF_SESSION_START_THRESHOLD_W: 10.0,
+        CONF_SESSION_STOP_THRESHOLD_W: 5.0,
+        CONF_SESSION_FINISH_DELAY_MIN: 3.0,
     }
 
 
@@ -555,6 +682,10 @@ async def test_options_flow_prefills_surcharge_from_existing_options(
             CONF_POWER_ENTITY: ["sensor.washer_power", "sensor.dryer_power"],
             CONF_PRICE_ENTITY: "input_number.fixed_price",
             CONF_SURCHARGE_ENTITY: "input_number.extra_surcharge",
+            CONF_ENABLE_SESSION_TRACKER: True,
+            CONF_SESSION_START_THRESHOLD_W: 25.0,
+            CONF_SESSION_STOP_THRESHOLD_W: 8.0,
+            CONF_SESSION_FINISH_DELAY_MIN: 2.0,
         },
     )
     entry.add_to_hass(hass)
@@ -567,6 +698,10 @@ async def test_options_flow_prefills_surcharge_from_existing_options(
         CONF_SURCHARGE_ENTITY: "input_number.extra_surcharge",
         CONF_INITIAL_ENERGY_KWH: 0.0,
         CONF_INITIAL_COST_SEK: 0.0,
+        CONF_ENABLE_SESSION_TRACKER: True,
+        CONF_SESSION_START_THRESHOLD_W: 25.0,
+        CONF_SESSION_STOP_THRESHOLD_W: 8.0,
+        CONF_SESSION_FINISH_DELAY_MIN: 2.0,
     }
 
 
@@ -574,7 +709,7 @@ async def test_options_flow_initial_values_schema_validation_and_parsing(
     hass: HomeAssistant,
     enable_custom_integrations_for_test: None,
 ) -> None:
-    """Verifierar AC-16: NumberSelector, validering och parsning av startvärden i OptionsFlow."""
+    """Verifierar NumberSelector, validering och parsning av startvärden och sessionsvärden i OptionsFlow."""
     _register_default_entities(hass)
 
     entry = MockConfigEntry(
@@ -608,8 +743,25 @@ async def test_options_flow_initial_values_schema_validation_and_parsing(
         ]
         == "SEK"
     )
+    assert (
+        schema_fields[CONF_SESSION_START_THRESHOLD_W].serialize()["selector"]["number"][
+            "unit_of_measurement"
+        ]
+        == "W"
+    )
+    assert (
+        schema_fields[CONF_SESSION_STOP_THRESHOLD_W].serialize()["selector"]["number"][
+            "unit_of_measurement"
+        ]
+        == "W"
+    )
+    assert (
+        schema_fields[CONF_SESSION_FINISH_DELAY_MIN].serialize()["selector"]["number"][
+            "unit_of_measurement"
+        ]
+        == "min"
+    )
 
-    # Negativa och icke-numeriska värden ger invalid_initial_value
     invalid = await hass.config_entries.options.async_configure(
         result["flow_id"],
         user_input={
@@ -617,15 +769,30 @@ async def test_options_flow_initial_values_schema_validation_and_parsing(
             CONF_PRICE_ENTITY: "sensor.nordpool_price",
             CONF_INITIAL_ENERGY_KWH: -5.0,
             CONF_INITIAL_COST_SEK: "ej_siffra",
+            CONF_SESSION_FINISH_DELAY_MIN: True,
         },
     )
     assert invalid["type"] is FlowResultType.FORM
     assert invalid["errors"] == {
         CONF_INITIAL_ENERGY_KWH: ERROR_INVALID_INITIAL_VALUE,
         CONF_INITIAL_COST_SEK: ERROR_INVALID_INITIAL_VALUE,
+        CONF_SESSION_FINISH_DELAY_MIN: ERROR_INVALID_SESSION_VALUE,
     }
 
-    # Giltiga decimaltal (inklusive kommatecken eller sträng) sparas som float
+    stop_err = await hass.config_entries.options.async_configure(
+        result["flow_id"],
+        user_input={
+            CONF_POWER_ENTITY: "sensor.dryer_power",
+            CONF_PRICE_ENTITY: "sensor.nordpool_price",
+            CONF_SESSION_START_THRESHOLD_W: 8.0,
+            CONF_SESSION_STOP_THRESHOLD_W: 12.0,
+        },
+    )
+    assert stop_err["type"] is FlowResultType.FORM
+    assert stop_err["errors"] == {
+        CONF_SESSION_STOP_THRESHOLD_W: ERROR_STOP_ABOVE_START_THRESHOLD,
+    }
+
     valid = await hass.config_entries.options.async_configure(
         result["flow_id"],
         user_input={
@@ -633,18 +800,24 @@ async def test_options_flow_initial_values_schema_validation_and_parsing(
             CONF_PRICE_ENTITY: "sensor.nordpool_price",
             CONF_INITIAL_ENERGY_KWH: "125,5",
             CONF_INITIAL_COST_SEK: 240.75,
+            CONF_SESSION_START_THRESHOLD_W: "",
+            CONF_SESSION_STOP_THRESHOLD_W: "",
+            CONF_SESSION_FINISH_DELAY_MIN: "2,5",
         },
     )
     assert valid["type"] is FlowResultType.CREATE_ENTRY
     assert valid["data"][CONF_INITIAL_ENERGY_KWH] == pytest.approx(125.5)
     assert valid["data"][CONF_INITIAL_COST_SEK] == pytest.approx(240.75)
+    assert valid["data"][CONF_SESSION_START_THRESHOLD_W] == pytest.approx(10.0)
+    assert valid["data"][CONF_SESSION_STOP_THRESHOLD_W] == pytest.approx(5.0)
+    assert valid["data"][CONF_SESSION_FINISH_DELAY_MIN] == pytest.approx(2.5)
 
 
 async def test_config_flow_rejects_malformed_entity_id_via_selector(
     hass: HomeAssistant,
     enable_custom_integrations_for_test: None,
 ) -> None:
-    """Verify malformed entity IDs without a domain fall back to EntitySelector validation."""
+    """Verifierar att felformaterade entitets-ID:n fångas av EntitySelector."""
     _register_default_entities(hass)
 
     result = await hass.config_entries.flow.async_init(
@@ -665,11 +838,10 @@ async def test_config_flow_power_entities_empty_multiple_and_legacy_string(
     hass: HomeAssistant,
     enable_custom_integrations_for_test: None,
 ) -> None:
-    """Verifierar AC-17: tom lista, flera W/kW-sensorer samt normalisering av sträng."""
+    """Verifierar tom lista, flera W/kW-sensorer samt normalisering av enskild sträng."""
     _register_default_entities(hass)
     hass.states.async_set("sensor.ev_power_kw", "3.6", {"unit_of_measurement": "kW"})
 
-    # 1) Tom lista (0 effektsensorer) accepteras utan fel
     res_empty = await hass.config_entries.flow.async_init(
         DOMAIN, context={"source": config_entries.SOURCE_USER}
     )
@@ -684,7 +856,6 @@ async def test_config_flow_power_entities_empty_multiple_and_legacy_string(
     assert done_empty["type"] is FlowResultType.CREATE_ENTRY
     assert done_empty["data"][CONF_POWER_ENTITY] == []
 
-    # 2) Flera sensorer med blandade enheter (W + kW) sparas i en lista
     res_multi = await hass.config_entries.flow.async_init(
         DOMAIN, context={"source": config_entries.SOURCE_USER}
     )
@@ -702,7 +873,6 @@ async def test_config_flow_power_entities_empty_multiple_and_legacy_string(
         "sensor.ev_power_kw",
     ]
 
-    # 3) Äldre enskild sträng normaliseras automatiskt till lista
     res_str = await hass.config_entries.flow.async_init(
         DOMAIN, context={"source": config_entries.SOURCE_USER}
     )
@@ -722,7 +892,7 @@ async def test_options_flow_add_remove_and_clear_power_entities(
     hass: HomeAssistant,
     enable_custom_integrations_for_test: None,
 ) -> None:
-    """Verifierar AC-17: lägga till, ta bort och rensa effektsensorer helt i OptionsFlow."""
+    """Verifierar att lägga till, ta bort och rensa effektsensorer helt i OptionsFlow fungerar."""
     _register_default_entities(hass)
     hass.states.async_set("sensor.ev_power_kw", "2.2", {"unit_of_measurement": "kW"})
 
@@ -738,7 +908,6 @@ async def test_options_flow_add_remove_and_clear_power_entities(
     )
     entry.add_to_hass(hass)
 
-    # Steg 1: Lägg till ytterligare två effektsensorer
     init1 = await hass.config_entries.options.async_init(entry.entry_id)
     assert _extract_suggested_values(init1["data_schema"])[CONF_POWER_ENTITY] == [
         "sensor.dryer_power"
@@ -761,7 +930,6 @@ async def test_options_flow_add_remove_and_clear_power_entities(
         "sensor.ev_power_kw",
     ]
 
-    # Steg 2: Ta bort en sensor ur listan
     init2 = await hass.config_entries.options.async_init(entry.entry_id)
     assert _extract_suggested_values(init2["data_schema"])[CONF_POWER_ENTITY] == [
         "sensor.dryer_power",
@@ -781,7 +949,6 @@ async def test_options_flow_add_remove_and_clear_power_entities(
         "sensor.ev_power_kw",
     ]
 
-    # Steg 3: Rensa listan helt -> [] sparas och faller INTE tillbaka till entry.data
     init3 = await hass.config_entries.options.async_init(entry.entry_id)
     save3 = await hass.config_entries.options.async_configure(
         init3["flow_id"],

@@ -3,52 +3,72 @@
     "step": {
       "user": {
         "title": "Add Power Cost Tracker",
-        "description": "Configure an energy and electricity cost tracker from power, price, and optional surcharge entities.",
+        "description": "Configure an energy and electricity cost tracker with optional appliance session tracking.",
         "data": {
           "name": "Name",
           "power_entity": "Power sensors (optional list)",
           "price_entity": "Electricity price sensor",
-          "surcharge_entity": "Surcharge sensor (optional)"
+          "surcharge_entity": "Surcharge sensor (optional)",
+          "enable_session_tracker": "Enable session tracker",
+          "session_start_threshold_w": "Session start threshold (W)",
+          "session_stop_threshold_w": "Session stop threshold (W)",
+          "session_finish_delay_minutes": "Session finish delay (minutes)"
         },
         "data_description": {
           "name": "Display name for the device and entities.",
           "power_entity": "Select zero, one, or more power sensors reporting instantaneous power in W or kW.",
           "price_entity": "Source entity reporting current electricity price (e.g., SEK/kWh, kr/kWh, or öre/kWh).",
-          "surcharge_entity": "Optional entity for grid fee, tax, or surcharge per kWh."
+          "surcharge_entity": "Optional entity for grid fee, tax, or surcharge per kWh.",
+          "enable_session_tracker": "Enable tracking of individual runs (creates session entities and fires start/finish events).",
+          "session_start_threshold_w": "Power threshold in W. When total power exceeds this value, a session starts immediately.",
+          "session_stop_threshold_w": "Power threshold in W. When total power stays at or below this value for the finish delay, the session ends.",
+          "session_finish_delay_minutes": "Minutes the power must stay at or below the stop threshold before the session is marked as finished."
         }
       }
     },
     "error": {
       "invalid_name": "Name cannot be empty.",
       "entity_not_found": "The selected entity could not be found.",
-      "invalid_entity_domain": "Invalid entity domain for the selected field (power sensors must be from the sensor domain; price and surcharge accept sensor or input_number)."
+      "invalid_entity_domain": "Invalid entity domain for the selected field (power sensors must be from the sensor domain; price and surcharge accept sensor or input_number).",
+      "invalid_session_value": "Enter a valid non-negative number.",
+      "stop_above_start_threshold": "The stop threshold cannot be higher than the start threshold."
     }
   },
   "options": {
     "step": {
       "init": {
         "title": "Configure Power Cost Tracker",
-        "description": "Update source entities without resetting accumulated energy or cost.",
+        "description": "Update source entities, initial values, and session tracker settings without resetting accumulated totals.",
         "data": {
           "power_entity": "Power sensors (optional list)",
           "price_entity": "Electricity price sensor",
           "surcharge_entity": "Surcharge sensor (optional)",
           "initial_energy_kwh": "Initial energy (kWh)",
-          "initial_cost_sek": "Initial cost excl. VAT (SEK)"
+          "initial_cost_sek": "Initial cost excl. VAT (SEK)",
+          "enable_session_tracker": "Enable session tracker",
+          "session_start_threshold_w": "Session start threshold (W)",
+          "session_stop_threshold_w": "Session stop threshold (W)",
+          "session_finish_delay_minutes": "Session finish delay (minutes)"
         },
         "data_description": {
           "power_entity": "Select zero, one, or more power sensors reporting instantaneous power in W or kW.",
           "price_entity": "Source entity reporting current electricity price (e.g., SEK/kWh, kr/kWh, or öre/kWh).",
           "surcharge_entity": "Optional entity for grid fee, tax, or surcharge per kWh. Leave empty to remove.",
           "initial_energy_kwh": "Energy consumed before tracking started (added to the total and reset on Reset).",
-          "initial_cost_sek": "Electricity cost excluding VAT before tracking started (cost incl. VAT is calculated automatically; reset on Reset)."
+          "initial_cost_sek": "Electricity cost excluding VAT before tracking started (cost incl. VAT is calculated automatically; reset on Reset).",
+          "enable_session_tracker": "Enable tracking of individual runs (creates session entities and fires start/finish events).",
+          "session_start_threshold_w": "Power threshold in W. When total power exceeds this value, a session starts immediately.",
+          "session_stop_threshold_w": "Power threshold in W. When total power stays at or below this value for the finish delay, the session ends.",
+          "session_finish_delay_minutes": "Minutes the power must stay at or below the stop threshold before the session is marked as finished."
         }
       }
     },
     "error": {
       "entity_not_found": "The selected entity could not be found.",
       "invalid_entity_domain": "Invalid entity domain for the selected field (power sensors must be from the sensor domain; price and surcharge accept sensor or input_number).",
-      "invalid_initial_value": "Enter a valid non-negative number."
+      "invalid_initial_value": "Enter a valid non-negative number.",
+      "invalid_session_value": "Enter a valid non-negative number.",
+      "stop_above_start_threshold": "The stop threshold cannot be higher than the start threshold."
     }
   },
   "entity": {
@@ -59,11 +79,28 @@
       "cost_incl_vat": {
         "name": "Cost (incl. VAT)"
       },
+      "cost_rate_incl_vat": {
+        "name": "Cost rate (incl. VAT)"
+      },
       "energy": {
         "name": "Energy"
       },
       "total_power": {
         "name": "Total power"
+      },
+      "session_duration": {
+        "name": "Session duration"
+      },
+      "session_energy": {
+        "name": "Session energy"
+      },
+      "session_cost_incl_vat": {
+        "name": "Session cost (incl. VAT)"
+      }
+    },
+    "binary_sensor": {
+      "session_active": {
+        "name": "Session active"
       }
     },
     "button": {
@@ -75,7 +112,7 @@
   "services": {
     "reset": {
       "name": "Reset energy and cost",
-      "description": "Performs a final integration up to the current time, resets accumulated energy and cost to zero, and updates the last reset timestamp."
+      "description": "Performs a final integration up to the current time, resets accumulated energy and cost totals to zero, and updates the last reset timestamp."
     }
   }
 }

@@ -3,52 +3,72 @@
     "step": {
       "user": {
         "title": "Lägg till Power Cost Tracker",
-        "description": "Konfigurera en energi- och elkostnadsmätare från effekt-, elpris- och valfri påslagsentitet.",
+        "description": "Konfigurera en energi- och elkostnadsmätare med valfri körningsspårare för enskilda körningar.",
         "data": {
           "name": "Namn",
           "power_entity": "Effektsensorer (valfri lista)",
           "price_entity": "Elprissensor",
-          "surcharge_entity": "Påslagssensor (valfri)"
+          "surcharge_entity": "Påslagssensor (valfri)",
+          "enable_session_tracker": "Aktivera körningsspårare",
+          "session_start_threshold_w": "Starttröskel för körning (W)",
+          "session_stop_threshold_w": "Avslutningströskel för körning (W)",
+          "session_finish_delay_minutes": "Väntetid innan körning räknas som klar (minuter)"
         },
         "data_description": {
           "name": "Visningsnamn för enheten och dess entiteter.",
           "power_entity": "Välj noll, en eller flera effektsensorer som rapporterar effekt i W eller kW.",
           "price_entity": "Källentitet som rapporterar aktuellt elpris (t.ex. SEK/kWh, kr/kWh eller öre/kWh).",
-          "surcharge_entity": "Valfri entitet för elöverföring, skatt eller påslag per kWh."
+          "surcharge_entity": "Valfri entitet för elöverföring, skatt eller påslag per kWh.",
+          "enable_session_tracker": "Aktivera spårning av enskilda körningar (skapar körningsentiteter och skickar start-/avslutshändelser).",
+          "session_start_threshold_w": "Effekttröskel i W. När totaleffekten passerar detta värde startar körningen direkt.",
+          "session_stop_threshold_w": "Effekttröskel i W. När totaleffekten ligger på eller under detta värde under väntetiden räknas körningen som avslutad.",
+          "session_finish_delay_minutes": "Antal minuter effekten ska ligga på eller under avslutningströskeln innan körningen räknas som klar."
         }
       }
     },
     "error": {
       "invalid_name": "Namnet får inte vara tomt.",
       "entity_not_found": "Den valda entiteten kunde inte hittas.",
-      "invalid_entity_domain": "Ogiltig entitetsdomän för valt fält (effektsensorer måste vara sensorer; pris och påslag kan vara sensor eller input_number)."
+      "invalid_entity_domain": "Ogiltig entitetsdomän för valt fält (effektsensorer måste vara sensorer; pris och påslag kan vara sensor eller input_number).",
+      "invalid_session_value": "Ange ett giltigt icke-negativt tal.",
+      "stop_above_start_threshold": "Avslutningströskeln får inte vara högre än starttröskeln."
     }
   },
   "options": {
     "step": {
       "init": {
         "title": "Konfigurera Power Cost Tracker",
-        "description": "Byt ut källentiteter utan att nollställa ackumulerad energi eller kostnad.",
+        "description": "Uppdatera källentiteter, startvärden och körningsspårare utan att nollställa ackumulerade totalvärden.",
         "data": {
           "power_entity": "Effektsensorer (valfri lista)",
           "price_entity": "Elprissensor",
           "surcharge_entity": "Påslagssensor (valfri)",
           "initial_energy_kwh": "Startvärde energi (kWh)",
-          "initial_cost_sek": "Startvärde kostnad exkl. moms (SEK)"
+          "initial_cost_sek": "Startvärde kostnad exkl. moms (SEK)",
+          "enable_session_tracker": "Aktivera körningsspårare",
+          "session_start_threshold_w": "Starttröskel för körning (W)",
+          "session_stop_threshold_w": "Avslutningströskel för körning (W)",
+          "session_finish_delay_minutes": "Väntetid innan körning räknas som klar (minuter)"
         },
         "data_description": {
           "power_entity": "Välj noll, en eller flera effektsensorer som rapporterar effekt i W eller kW.",
           "price_entity": "Källentitet som rapporterar aktuellt elpris (t.ex. SEK/kWh, kr/kWh eller öre/kWh).",
           "surcharge_entity": "Valfri entitet för elöverföring, skatt eller påslag per kWh. Lämna tomt för att ta bort.",
           "initial_energy_kwh": "Energi som förbrukats innan mätningen påbörjades (adderas till totalen och nollställs vid Nollställ).",
-          "initial_cost_sek": "Elkostnad exklusive moms innan mätningen påbörjades (kostnad inkl. moms beräknas automatiskt; nollställs vid Nollställ)."
+          "initial_cost_sek": "Elkostnad exklusive moms innan mätningen påbörjades (kostnad inkl. moms beräknas automatiskt; nollställs vid Nollställ).",
+          "enable_session_tracker": "Aktivera spårning av enskilda körningar (skapar körningsentiteter och skickar start-/avslutshändelser).",
+          "session_start_threshold_w": "Effekttröskel i W. När totaleffekten passerar detta värde startar körningen direkt.",
+          "session_stop_threshold_w": "Effekttröskel i W. När totaleffekten ligger på eller under detta värde under väntetiden räknas körningen som avslutad.",
+          "session_finish_delay_minutes": "Antal minuter effekten ska ligga på eller under avslutningströskeln innan körningen räknas som klar."
         }
       }
     },
     "error": {
       "entity_not_found": "Den valda entiteten kunde inte hittas.",
       "invalid_entity_domain": "Ogiltig entitetsdomän för valt fält (effektsensorer måste vara sensorer; pris och påslag kan vara sensor eller input_number).",
-      "invalid_initial_value": "Ange ett giltigt icke-negativt tal."
+      "invalid_initial_value": "Ange ett giltigt icke-negativt tal.",
+      "invalid_session_value": "Ange ett giltigt icke-negativt tal.",
+      "stop_above_start_threshold": "Avslutningströskeln får inte vara högre än starttröskeln."
     }
   },
   "entity": {
@@ -59,11 +79,28 @@
       "cost_incl_vat": {
         "name": "Kostnad (inkl. moms)"
       },
+      "cost_rate_incl_vat": {
+        "name": "Kostnadstakt (inkl. moms)"
+      },
       "energy": {
         "name": "Energi"
       },
       "total_power": {
         "name": "Total effekt"
+      },
+      "session_duration": {
+        "name": "Körningstid"
+      },
+      "session_energy": {
+        "name": "Körning energi"
+      },
+      "session_cost_incl_vat": {
+        "name": "Körning kostnad (inkl. moms)"
+      }
+    },
+    "binary_sensor": {
+      "session_active": {
+        "name": "Körning aktiv"
       }
     },
     "button": {
@@ -75,7 +112,7 @@
   "services": {
     "reset": {
       "name": "Nollställ energi och kostnad",
-      "description": "Utför en sista delberäkning fram till nuvarande tidpunkt, nollställer ackumulerad energi och kostnad samt uppdaterar tidsstämpeln för senaste nollställning."
+      "description": "Utför en sista delberäkning fram till nuvarande tidpunkt, nollställer ackumulerad totalenergi och totalkostnad samt uppdaterar tidsstämpeln för senaste nollställning."
     }
   }
 }
